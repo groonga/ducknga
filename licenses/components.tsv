@@ -1,0 +1,29 @@
+name	version	license	file
+ducknga		LGPL-2.1-or-later	ducknga.txt
+groonga	16.1.8-51-g0c9dd9d78	LGPL-2.1-or-later	groonga.txt
+onigmo	6.1.1-3-g6b2f059	BSD-2-Clause	onigmo.txt
+msgpack-c	6.1.0	BSL-1.0	msgpack-c.txt
+duckdb	2.0.1	MIT	duckdb.txt
+unicode		Unicode-3.0	unicode.txt
+whatwg-html		CC-BY-4.0	whatwg-html.txt
+duckdb/concurrentqueue		BSD-2-Clause OR BSL-1.0	duckdb-concurrentqueue.txt
+duckdb/fast_float		MIT	duckdb-fast_float.txt
+duckdb/fastpforlib		Apache-2.0	duckdb-fastpforlib.txt
+duckdb/fmt		MIT	duckdb-fmt.txt
+duckdb/fsst		MIT	duckdb-fsst.txt
+duckdb/httplib		MIT	duckdb-httplib.txt
+duckdb/hyperloglog		MIT	duckdb-hyperloglog.txt
+duckdb/jaro_winkler		MIT	duckdb-jaro_winkler.txt
+duckdb/jemalloc		BSD-2-Clause	duckdb-jemalloc.txt
+duckdb/mbedtls		Apache-2.0 OR GPL-2.0-or-later	duckdb-mbedtls.txt
+duckdb/miniz		MIT	duckdb-miniz.txt
+duckdb/pcg		MIT	duckdb-pcg.txt
+duckdb/pdqsort		Zlib	duckdb-pdqsort.txt
+duckdb/re2		BSD-3-Clause	duckdb-re2.txt
+duckdb/ska_sort		BSL-1.0	duckdb-ska_sort.txt
+duckdb/skiplist		MIT	duckdb-skiplist.txt
+duckdb/tdigest		Apache-2.0	duckdb-tdigest.txt
+duckdb/utf8proc		MIT and the Unicode data license	duckdb-utf8proc.txt
+duckdb/vergesort		MIT	duckdb-vergesort.txt
+duckdb/yyjson		MIT	duckdb-yyjson.txt
+duckdb/zstd		BSD-3-Clause	duckdb-zstd.txt

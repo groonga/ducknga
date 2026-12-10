@@ -1,0 +1,16 @@
+HTML Standard: named character references
+
+Groonga's lib/normalizer_html_expand_named_char_ref.c, which is used
+by NormalizerHTML, is generated from the list of named character
+references in the HTML Standard. It's converted to a C table and
+isn't changed otherwise.
+
+Source: https://html.spec.whatwg.org/multipage/named-characters.html#named-character-references
+
+Copyright © WHATWG (Apple, Google, Mozilla, Microsoft).
+
+This work is licensed under a Creative Commons Attribution 4.0
+International License: https://creativecommons.org/licenses/by/4.0/
+
+The work is provided "as is" without warranties of any kind. See the
+license for details.

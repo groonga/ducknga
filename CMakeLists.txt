@@ -90,8 +90,14 @@ endforeach()
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 add_subdirectory(vendor/groonga EXCLUDE_FROM_ALL)
 
-set(EXTENSION_SOURCES src/ducknga/ducknga_extension.cpp
-                      src/ducknga/query_function.cpp)
+include(cmake/ducknga_licenses.cmake)
+ducknga_generate_licenses_source(
+  "${CMAKE_CURRENT_BINARY_DIR}/ducknga_licenses_data.cpp")
+
+set(EXTENSION_SOURCES
+    src/ducknga/ducknga_extension.cpp src/ducknga/query_function.cpp
+    src/ducknga/licenses_function.cpp
+    "${CMAKE_CURRENT_BINARY_DIR}/ducknga_licenses_data.cpp")
 
 build_static_extension(${TARGET_NAME} ${EXTENSION_SOURCES})
 build_loadable_extension(${TARGET_NAME} " " ${EXTENSION_SOURCES})

@@ -46,6 +46,7 @@
 #include "ducknga_extension.hpp"
 
 #include "ducknga/query_function.hpp"
+#include "ducknga/licenses.hpp"
 
 #include "duckdb/function/scalar_function.hpp"
 
@@ -73,6 +74,7 @@ static void LoadInternal(ExtensionLoader &loader) {
 	InitializeGroonga();
 	loader.RegisterFunction(ScalarFunction("groonga_version", {}, LogicalType::VARCHAR, GroongaVersionFunction));
 	RegisterDuckngaQueryFunction(loader);
+	RegisterDuckngaLicensesFunction(loader);
 }
 
 void DuckngaExtension::Load(ExtensionLoader &loader) {
