@@ -57,6 +57,8 @@ set(GRN_EMBED ON)
 set(GRN_WITH_BUNDLED_ONIGMO ON)
 set(GRN_WITH_MRUBY OFF)
 set(GRN_WITH_SIMSIMD OFF)
+# MessagePack is required to store tokenizer options.
+set(GRN_WITH_MESSAGE_PACK "bundled")
 foreach(
   GRN_DEPENDENCY
   BASE64
@@ -73,7 +75,6 @@ foreach(
   LLAMA_CPP
   LZ4
   MECAB
-  MESSAGE_PACK
   OPENZL
   RAPIDJSON
   ROARING_BITMAPS
@@ -89,7 +90,8 @@ endforeach()
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 add_subdirectory(vendor/groonga EXCLUDE_FROM_ALL)
 
-set(EXTENSION_SOURCES src/ducknga/ducknga_extension.cpp)
+set(EXTENSION_SOURCES src/ducknga/ducknga_extension.cpp
+                      src/ducknga/query_function.cpp)
 
 build_static_extension(${TARGET_NAME} ${EXTENSION_SOURCES})
 build_loadable_extension(${TARGET_NAME} " " ${EXTENSION_SOURCES})

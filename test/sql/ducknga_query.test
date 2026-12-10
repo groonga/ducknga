@@ -1,0 +1,112 @@
+# name: test/sql/ducknga_query.test
+# description: ducknga_query() without index
+# group: [sql]
+
+# Copyright (C) 2026  Sutou Kouhei <kou@clear-code.com>
+#
+# This library is free software; you can redistribute it and/or
+# modify it under the terms of the GNU Lesser General Public
+# License as published by the Free Software Foundation; either
+# version 2.1 of the License, or (at your option) any later version.
+#
+# This library is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+# Lesser General Public License for more details.
+#
+# You should have received a copy of the GNU Lesser General Public
+# License along with this library; if not, write to the Free Software
+# Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301  USA
+
+require ducknga
+
+statement ok
+CREATE TABLE logs (id INTEGER, content VARCHAR);
+
+statement ok
+INSERT INTO logs VALUES
+  (1, 'サーバー障害が発生しました'),
+  (2, '接続がタイムアウトしました'),
+  (3, '障害: 接続タイムアウト'),
+  (4, 'Connection timeout occurred'),
+  (5, NULL),
+  (6, 'ＦＵＬＬＷＩＤＴＨ ｶﾀｶﾅ');
+
+# Terms are ANDed by default.
+query I
+SELECT id FROM logs WHERE ducknga_query(content, '障害 タイムアウト') ORDER BY id;
+----
+3
+
+query I
+SELECT id FROM logs WHERE ducknga_query(content, '障害 OR タイムアウト') ORDER BY id;
+----
+1
+2
+3
+
+query I
+SELECT id FROM logs WHERE ducknga_query(content, '接続 - 障害') ORDER BY id;
+----
+2
+
+# Phrase search
+query I
+SELECT id FROM logs WHERE ducknga_query(content, '"接続タイムアウト"') ORDER BY id;
+----
+3
+
+# Alphabets are matched by word and case insensitive
+query I
+SELECT id FROM logs WHERE ducknga_query(content, 'TIMEOUT') ORDER BY id;
+----
+4
+
+query I
+SELECT id FROM logs WHERE ducknga_query(content, 'MEOU') ORDER BY id;
+----
+
+# Prefix search
+query I
+SELECT id FROM logs WHERE ducknga_query(content, 'TIME*') ORDER BY id;
+----
+4
+
+# NFKC normalization
+query I
+SELECT id FROM logs WHERE ducknga_query(content, 'fullwidth カタカナ') ORDER BY id;
+----
+6
+
+query II
+SELECT id, ducknga_query(content, '障害') FROM logs ORDER BY id;
+----
+1	true
+2	false
+3	true
+4	false
+5	NULL
+6	false
+
+query I
+SELECT ducknga_query('障害', NULL);
+----
+NULL
+
+statement error
+SELECT ducknga_query(content, '(障害') FROM logs;
+----
+<REGEX>:Invalid Input Error: ducknga_query: invalid query.*
+
+statement error
+SELECT ducknga_query(content, content) FROM logs;
+----
+<REGEX>:Binder Error: ducknga_query: query must be a constant.*
+
+# Multiple chunks
+query II
+SELECT count(*), count(*) FILTER (WHERE i % 7 = 0)
+FROM range(10000) AS t(i)
+WHERE ducknga_query(CASE WHEN i % 7 = 0 THEN 'hit ' || i ELSE 'miss ' || i END, 'hit');
+----
+1429	1429

@@ -45,9 +45,13 @@
 
 #include "ducknga_extension.hpp"
 
+#include "ducknga/query_function.hpp"
+
 #include "duckdb/function/scalar_function.hpp"
 
 #include <groonga.h>
+
+#include <mutex>
 
 namespace duckdb {
 
@@ -56,8 +60,19 @@ static void GroongaVersionFunction(DataChunk &args, ExpressionState &state, Vect
 	ConstantVector::GetData<string_t>(result)[0] = StringVector::AddString(result, grn_get_version());
 }
 
+static void InitializeGroonga() {
+	static std::once_flag flag;
+	static grn_rc rc = GRN_SUCCESS;
+	std::call_once(flag, [] { rc = grn_init(); });
+	if (rc != GRN_SUCCESS) {
+		throw IOException("failed to initialize Groonga");
+	}
+}
+
 static void LoadInternal(ExtensionLoader &loader) {
+	InitializeGroonga();
 	loader.RegisterFunction(ScalarFunction("groonga_version", {}, LogicalType::VARCHAR, GroongaVersionFunction));
+	RegisterDuckngaQueryFunction(loader);
 }
 
 void DuckngaExtension::Load(ExtensionLoader &loader) {
