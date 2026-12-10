@@ -24,3 +24,8 @@ query I
 SELECT loaded FROM duckdb_extensions() WHERE extension_name = 'ducknga';
 ----
 true
+
+query I
+SELECT regexp_full_match(groonga_version(), '\d+\.\d+\.\d+.*');
+----
+true

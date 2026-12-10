@@ -45,9 +45,19 @@
 
 #include "ducknga_extension.hpp"
 
+#include "duckdb/function/scalar_function.hpp"
+
+#include <groonga.h>
+
 namespace duckdb {
 
+static void GroongaVersionFunction(DataChunk &args, ExpressionState &state, Vector &result) {
+	result.SetVectorType(VectorType::CONSTANT_VECTOR);
+	ConstantVector::GetData<string_t>(result)[0] = StringVector::AddString(result, grn_get_version());
+}
+
 static void LoadInternal(ExtensionLoader &loader) {
+	loader.RegisterFunction(ScalarFunction("groonga_version", {}, LogicalType::VARCHAR, GroongaVersionFunction));
 }
 
 void DuckngaExtension::Load(ExtensionLoader &loader) {

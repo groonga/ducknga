@@ -52,13 +52,47 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 include_directories(src/include)
 
+# Groonga is linked statically with minimal dependencies.
+set(GRN_EMBED ON)
+set(GRN_WITH_BUNDLED_ONIGMO ON)
+set(GRN_WITH_MRUBY OFF)
+set(GRN_WITH_SIMSIMD OFF)
+foreach(
+  GRN_DEPENDENCY
+  BASE64
+  BFLOAT16
+  BLOSC
+  CURL
+  FAISS
+  H3
+  JSONCONS
+  KYTEA
+  LIBEDIT
+  LIBEVENT
+  LIBSTEMMER
+  LLAMA_CPP
+  LZ4
+  MECAB
+  MESSAGE_PACK
+  OPENZL
+  RAPIDJSON
+  ROARING_BITMAPS
+  SIMDJSON
+  USEARCH
+  XSIMD
+  XXHASH
+  ZEROMQ
+  ZLIB
+  ZSTD)
+  set(GRN_WITH_${GRN_DEPENDENCY} "no")
+endforeach()
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+add_subdirectory(vendor/groonga EXCLUDE_FROM_ALL)
+
 set(EXTENSION_SOURCES src/ducknga/ducknga_extension.cpp)
 
 build_static_extension(${TARGET_NAME} ${EXTENSION_SOURCES})
 build_loadable_extension(${TARGET_NAME} " " ${EXTENSION_SOURCES})
 
-install(
-  TARGETS ${EXTENSION_NAME}
-  EXPORT "${DUCKDB_EXPORT_SET}"
-  LIBRARY DESTINATION "${INSTALL_LIB_DIR}"
-  ARCHIVE DESTINATION "${INSTALL_LIB_DIR}")
+target_link_libraries(${EXTENSION_NAME} libgroonga)
+target_link_libraries(${LOADABLE_EXTENSION_NAME} libgroonga)
