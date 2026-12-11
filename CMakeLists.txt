@@ -95,8 +95,11 @@ ducknga_generate_licenses_source(
   "${CMAKE_CURRENT_BINARY_DIR}/ducknga_licenses_data.cpp")
 
 set(EXTENSION_SOURCES
-    src/ducknga/ducknga_extension.cpp src/ducknga/groonga_query_context.cpp
-    src/ducknga/query_function.cpp src/ducknga/licenses_function.cpp
+    src/ducknga/ducknga_extension.cpp
+    src/ducknga/groonga_query_context.cpp
+    src/ducknga/query_function.cpp
+    src/ducknga/snippet_html_function.cpp
+    src/ducknga/licenses_function.cpp
     "${CMAKE_CURRENT_BINARY_DIR}/ducknga_licenses_data.cpp")
 
 build_static_extension(${TARGET_NAME} ${EXTENSION_SOURCES})

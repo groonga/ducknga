@@ -1,0 +1,105 @@
+# name: test/sql/ducknga_snippet_html.test
+# description: ducknga_snippet_html()
+# group: [sql]
+
+# Copyright (C) 2026  Sutou Kouhei <kou@clear-code.com>
+#
+# This library is free software; you can redistribute it and/or
+# modify it under the terms of the GNU Lesser General Public
+# License as published by the Free Software Foundation; either
+# version 2.1 of the License, or (at your option) any later version.
+#
+# This library is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+# Lesser General Public License for more details.
+#
+# You should have received a copy of the GNU Lesser General Public
+# License along with this library; if not, write to the Free Software
+# Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301  USA
+
+require ducknga
+
+statement ok
+CREATE TABLE logs (id INTEGER, content VARCHAR);
+
+statement ok
+INSERT INTO logs VALUES
+  (1, 'サーバー障害が発生しました'),
+  (2, '接続がタイムアウトしました'),
+  (3, '障害: <接続> & タイムアウト'),
+  (4, 'Connection TIMEOUT occurred'),
+  (5, NULL),
+  (6, 'ＦＵＬＬＷＩＤＴＨ ｶﾀｶﾅ'),
+  (7, '');
+
+# Keywords are marked up and the others are HTML escaped. No match is
+# an empty list.
+query II
+SELECT id, ducknga_snippet_html(content, '障害 OR タイムアウト') FROM logs ORDER BY id;
+----
+1	[サーバー<mark>障害</mark>が発生しました]
+2	[接続が<mark>タイムアウト</mark>しました]
+3	['<mark>障害</mark>: &lt;接続&gt; &amp; <mark>タイムアウト</mark>']
+4	[]
+5	NULL
+6	[]
+7	[]
+
+# Keywords are normalized as ducknga_query() does.
+query II
+SELECT id, ducknga_snippet_html(content, 'timeout fullwidth カタカナ') FROM logs WHERE id IN (4, 6) ORDER BY id;
+----
+4	[Connection <mark>TIMEOUT</mark> occurred]
+6	[<mark>ＦＵＬＬＷＩＤＴＨ</mark> <mark>ｶﾀｶﾅ</mark>]
+
+# Phrase. Excluded keywords aren't marked up.
+query I
+SELECT ducknga_snippet_html(content, '"接続" - 障害') FROM logs WHERE id = 3;
+----
+['障害: &lt;<mark>接続</mark>&gt; &amp; タイムアウト']
+
+# Up to 3 snippets.
+query I
+SELECT len(ducknga_snippet_html(repeat(repeat('あ', 100) || '障害', 4), '障害'));
+----
+3
+
+# The same query in WHERE
+statement ok
+SET VARIABLE query = '障害';
+
+query II
+SELECT id, ducknga_snippet_html(content, getvariable('query'))
+FROM logs
+WHERE ducknga_query(content, getvariable('query'))
+ORDER BY id;
+----
+1	[サーバー<mark>障害</mark>が発生しました]
+3	['<mark>障害</mark>: &lt;接続&gt; &amp; タイムアウト']
+
+query I
+SELECT ducknga_snippet_html('障害', NULL);
+----
+NULL
+
+statement error
+SELECT ducknga_snippet_html(content, '(障害') FROM logs;
+----
+<REGEX>:Invalid Input Error: ducknga_snippet_html: invalid query.*
+
+statement error
+SELECT ducknga_snippet_html(content, content) FROM logs;
+----
+<REGEX>:Binder Error: ducknga_snippet_html: query must be a constant.*
+
+# Multiple chunks
+query II
+SELECT count(*), count(*) FILTER (WHERE snippets = ['<mark>hit</mark> ' || i])
+FROM (
+  SELECT i, ducknga_snippet_html(CASE WHEN i % 7 = 0 THEN 'hit ' || i ELSE 'miss ' || i END, 'hit') AS snippets
+  FROM range(10000) AS t(i)
+)
+WHERE len(snippets) > 0;
+----
+1429	1429
