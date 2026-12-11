@@ -1,0 +1,106 @@
+/*
+  Copyright (C) 2026  Sutou Kouhei <kou@clear-code.com>
+
+  This library is free software; you can redistribute it and/or
+  modify it under the terms of the GNU Lesser General Public
+  License as published by the Free Software Foundation; either
+  version 2.1 of the License, or (at your option) any later version.
+
+  This library is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+  Lesser General Public License for more details.
+
+  You should have received a copy of the GNU Lesser General Public
+  License along with this library; if not, write to the Free Software
+  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301  USA
+*/
+
+#pragma once
+
+#include "duckdb.hpp"
+#include "duckdb/function/scalar_function.hpp"
+
+#include <groonga.hpp>
+
+#include <memory>
+
+namespace duckdb {
+
+constexpr const char *DUCKNGA_DEFAULT_NORMALIZER = "NormalizerNFKC(\"version\", \"17.0.0\")";
+
+//! The bind data of a function that takes a query as a constant.
+struct DuckngaQueryBindData : public FunctionData {
+	DuckngaQueryBindData(bool query_is_null_p, string query_p);
+
+	unique_ptr<FunctionData> Copy() const override;
+	bool Equals(const FunctionData &other_p) const override;
+
+	bool query_is_null;
+	string query;
+};
+
+//! Binds the query argument at index. The query must be a constant.
+unique_ptr<FunctionData> DuckngaBindConstantQuery(BindScalarFunctionInput &input, idx_t index,
+                                                  const char *function_name);
+
+struct GroongaContextCloser {
+	void operator()(grn_ctx *ctx) const {
+		grn_ctx_close(ctx);
+	}
+};
+using GroongaContext = std::unique_ptr<grn_ctx, GroongaContextCloser>;
+
+//! A Groonga context with a temporary database that has a table, a
+//! lexicon and an index column for the table. Texts aren't stored:
+//! they are indexed by the index column directly. A query is parsed
+//! with the index column as the default column.
+//!
+//! A context must be used by only one thread at a time. So each
+//! thread has its own GroongaQueryContext.
+class GroongaQueryContext {
+public:
+	explicit GroongaQueryContext(const char *function_name);
+
+	//! Parses query in Groonga's query syntax.
+	void ParseQuery(const string &query);
+
+	//! Each Groonga API call resets the error. So this must be called
+	//! just after the call.
+	void CheckError(const char *tag) const;
+	//! Checks rc returned by a Groonga API too. Some APIs return an error
+	//! without setting it to the context.
+	void CheckError(grn_rc rc, const char *tag) const;
+
+	grn_ctx *Context() const {
+		return ctx;
+	}
+	grn_obj *Table() const {
+		return table;
+	}
+	grn_obj *Lexicon() const {
+		return lexicon;
+	}
+	grn_obj *Index() const {
+		return index;
+	}
+	grn_obj *Expression() {
+		return expr.get();
+	}
+
+private:
+	void SetModule(grn_obj *target, grn_info_type type, const char *module);
+
+	const char *function_name;
+	// Members are destroyed in reverse order: the expression, then the
+	// database with its temporary objects, then the context.
+	GroongaContext ctx_owner;
+	grn_ctx *ctx;
+	grn::UniqueObj db;
+	grn_obj *table = nullptr;
+	grn_obj *lexicon = nullptr;
+	grn_obj *index = nullptr;
+	grn::UniqueObj expr;
+};
+
+} // namespace duckdb
