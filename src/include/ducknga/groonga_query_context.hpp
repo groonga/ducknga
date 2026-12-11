@@ -84,7 +84,7 @@ public:
 	grn_obj *Index() const {
 		return index;
 	}
-	grn_obj *Expression() {
+	grn_obj *Expression() const {
 		return expr.get();
 	}
 

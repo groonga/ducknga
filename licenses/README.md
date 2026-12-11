@@ -8,7 +8,7 @@ notices are embedded in the extension and available by
 | Name | Version | License | Text | Description |
 |---|---|---|---|---|
 | ducknga | - | LGPL-2.1-or-later | [ducknga.txt](ducknga.txt) | This extension |
-| groonga | 16.1.8-51-g0c9dd9d78 | LGPL-2.1-or-later | [groonga.txt](groonga.txt) | Full text search engine |
+| groonga | 16.1.8-67-gee481574b | LGPL-2.1-or-later | [groonga.txt](groonga.txt) | Full text search engine |
 | onigmo | 6.1.1-3-g6b2f059 | BSD-2-Clause | [onigmo.txt](onigmo.txt) | Regular expression library bundled with Groonga |
 | msgpack-c | 6.1.0 | BSL-1.0 | [msgpack-c.txt](msgpack-c.txt) | MessagePack library bundled with Groonga |
 | duckdb | 2.0.1 | MIT | [duckdb.txt](duckdb.txt) | DuckDB itself is linked into loadable extensions |
