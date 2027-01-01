@@ -1,5 +1,5 @@
 /*
-  Copyright (C) 2026  Sutou Kouhei <kou@clear-code.com>
+  Copyright (C) 2026-2027  Sutou Kouhei <kou@clear-code.com>
 
   This library is free software; you can redistribute it and/or
   modify it under the terms of the GNU Lesser General Public
@@ -35,15 +35,22 @@ namespace {
 constexpr const char *FUNCTION_NAME = "ducknga_query";
 
 //! The texts in a chunk are indexed into the temporary database of the
-//! thread and searched by the query.
+//! thread and searched by the query. A blank query matches nothing.
 class DuckngaQueryLocalState : public FunctionLocalState {
 public:
 	explicit DuckngaQueryLocalState(const string &query)
-	    : query_context(FUNCTION_NAME), ctx(query_context.Context()), text(ctx) {
-		query_context.ParseQuery(query);
+	    : blank_query(DuckngaIsBlankQuery(query)), query_context(FUNCTION_NAME), ctx(query_context.Context()),
+	      text(ctx) {
+		if (!blank_query) {
+			query_context.ParseQuery(query);
+		}
 	}
 
 	void Match(const Vector &texts, idx_t count, Vector &result) {
+		if (blank_query) {
+			MatchNothing(texts, count, result);
+			return;
+		}
 		auto table = query_context.Table();
 		grn_table_truncate(ctx, table);
 		query_context.CheckError("truncate table");
@@ -82,6 +89,18 @@ public:
 	}
 
 private:
+	void MatchNothing(const Vector &texts, idx_t count, Vector &result) {
+		auto writer = FlatVector::Writer<bool>(result, count);
+		for (auto entry : texts.Values<string_t>()) {
+			if (entry.IsValid()) {
+				writer.WriteValue(false);
+			} else {
+				writer.WriteNull();
+			}
+		}
+	}
+
+	bool blank_query;
 	// query_context must be destroyed after text.
 	GroongaQueryContext query_context;
 	grn_ctx *ctx;

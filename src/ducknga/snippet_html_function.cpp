@@ -1,5 +1,5 @@
 /*
-  Copyright (C) 2026  Sutou Kouhei <kou@clear-code.com>
+  Copyright (C) 2026-2027  Sutou Kouhei <kou@clear-code.com>
 
   This library is free software; you can redistribute it and/or
   modify it under the terms of the GNU Lesser General Public
@@ -51,11 +51,15 @@ grn_snip_mapping *const MAPPING = GRN_SNIP_MAPPING_HTML_ESCAPE;
 // NOLINTEND(bugprone-signed-bitwise,hicpp-signed-bitwise,cppcoreguidelines-pro-type-cstyle-cast,cppcoreguidelines-avoid-non-const-global-variables)
 
 //! The snippet is made from the keywords in the query. It doesn't use
-//! any index.
+//! any index. A blank query has no keywords.
 class DuckngaSnippetHTMLLocalState : public FunctionLocalState {
 public:
 	explicit DuckngaSnippetHTMLLocalState(const string &query)
-	    : query_context(FUNCTION_NAME), ctx(query_context.Context()), snip(ctx, nullptr) {
+	    : blank_query(DuckngaIsBlankQuery(query)), query_context(FUNCTION_NAME), ctx(query_context.Context()),
+	      snip(ctx, nullptr) {
+		if (blank_query) {
+			return;
+		}
 		query_context.ParseQuery(query);
 		snip.reset(grn_snip_open(ctx, FLAGS, WIDTH, MAX_N_RESULTS, OPEN_TAG,
 		                         static_cast<unsigned int>(strlen(OPEN_TAG)), CLOSE_TAG,
@@ -81,6 +85,10 @@ public:
 				writer.WriteNull();
 				continue;
 			}
+			if (blank_query) {
+				writer.WriteList(0);
+				continue;
+			}
 			auto value = entry.GetValue();
 			unsigned int n_results = 0;
 			unsigned int max_tagged_length = 0;
@@ -100,6 +108,7 @@ public:
 	}
 
 private:
+	bool blank_query;
 	// query_context must be destroyed after snip.
 	GroongaQueryContext query_context;
 	grn_ctx *ctx;

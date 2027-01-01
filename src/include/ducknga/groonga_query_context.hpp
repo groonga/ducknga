@@ -1,5 +1,5 @@
 /*
-  Copyright (C) 2026  Sutou Kouhei <kou@clear-code.com>
+  Copyright (C) 2026-2027  Sutou Kouhei <kou@clear-code.com>
 
   This library is free software; you can redistribute it and/or
   modify it under the terms of the GNU Lesser General Public
@@ -40,9 +40,14 @@ struct DuckngaQueryBindData : public FunctionData {
 	string query;
 };
 
-//! Binds the query argument at index. The query must be a constant.
+//! Binds the query argument at index. The query must be a constant. A
+//! prepared statement parameter is bound again with its value.
 unique_ptr<FunctionData> DuckngaBindConstantQuery(BindScalarFunctionInput &input, idx_t index,
                                                   const char *function_name);
+
+//! Whether query has only white spaces. Groonga's query syntax rejects
+//! it. A blank query matches nothing.
+bool DuckngaIsBlankQuery(const string &query);
 
 struct GroongaContextCloser {
 	void operator()(grn_ctx *ctx) const {

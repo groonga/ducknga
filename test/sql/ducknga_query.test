@@ -2,7 +2,7 @@
 # description: ducknga_query() without index
 # group: [sql]
 
-# Copyright (C) 2026  Sutou Kouhei <kou@clear-code.com>
+# Copyright (C) 2026-2027  Sutou Kouhei <kou@clear-code.com>
 #
 # This library is free software; you can redistribute it and/or
 # modify it under the terms of the GNU Lesser General Public
@@ -110,3 +110,28 @@ FROM range(10000) AS t(i)
 WHERE ducknga_query(CASE WHEN i % 7 = 0 THEN 'hit ' || i ELSE 'miss ' || i END, 'hit');
 ----
 1429	1429
+
+# An empty query matches nothing.
+query III
+SELECT ducknga_query('障害', ''), ducknga_query('障害', ' 　'), ducknga_query(NULL, '');
+----
+false	false	NULL
+
+# A prepared statement parameter can be a query.
+statement ok
+PREPARE search AS SELECT id FROM logs WHERE ducknga_query(content, ?) ORDER BY id;
+
+query I
+EXECUTE search('障害');
+----
+1
+3
+
+query I
+EXECUTE search('timeout');
+----
+4
+
+query I
+EXECUTE search('');
+----

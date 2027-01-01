@@ -1,5 +1,5 @@
 /*
-  Copyright (C) 2026  Sutou Kouhei <kou@clear-code.com>
+  Copyright (C) 2026-2027  Sutou Kouhei <kou@clear-code.com>
 
   This library is free software; you can redistribute it and/or
   modify it under the terms of the GNU Lesser General Public
@@ -61,6 +61,10 @@ bool DuckngaQueryBindData::Equals(const FunctionData &other_p) const {
 
 unique_ptr<FunctionData> DuckngaBindConstantQuery(BindScalarFunctionInput &input, idx_t index,
                                                   const char *function_name) {
+	// A prepared statement parameter is bound again with its value.
+	if (input.GetArguments()[index]->HasParameter()) {
+		throw ParameterNotResolvedException();
+	}
 	auto query = input.TryGetConstant(index);
 	if (!query) {
 		throw BinderException("%s: query must be a constant", function_name);
@@ -69,6 +73,24 @@ unique_ptr<FunctionData> DuckngaBindConstantQuery(BindScalarFunctionInput &input
 		return make_uniq<DuckngaQueryBindData>(true, string());
 	}
 	return make_uniq<DuckngaQueryBindData>(false, StringValue::Get(*query));
+}
+
+bool DuckngaIsBlankQuery(const string &query) {
+	// Groonga's query syntax treats ASCII spaces and U+3000 (ideographic
+	// space) as separators.
+	static const string IDEOGRAPHIC_SPACE = "\xe3\x80\x80";
+	idx_t i = 0;
+	while (i < query.size()) {
+		auto c = query[i];
+		if (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
+			i++;
+		} else if (query.compare(i, IDEOGRAPHIC_SPACE.size(), IDEOGRAPHIC_SPACE) == 0) {
+			i += IDEOGRAPHIC_SPACE.size();
+		} else {
+			return false;
+		}
+	}
+	return true;
 }
 
 GroongaQueryContext::GroongaQueryContext(const char *function_name_p)

@@ -2,7 +2,7 @@
 # description: ducknga_snippet_html()
 # group: [sql]
 
-# Copyright (C) 2026  Sutou Kouhei <kou@clear-code.com>
+# Copyright (C) 2026-2027  Sutou Kouhei <kou@clear-code.com>
 #
 # This library is free software; you can redistribute it and/or
 # modify it under the terms of the GNU Lesser General Public
@@ -103,3 +103,18 @@ FROM (
 WHERE len(snippets) > 0;
 ----
 1429	1429
+
+# An empty query has no keywords.
+query II
+SELECT ducknga_snippet_html('障害', ''), ducknga_snippet_html(NULL, ' 　');
+----
+[]	NULL
+
+# A prepared statement parameter can be a query.
+statement ok
+PREPARE snippet AS SELECT ducknga_snippet_html('サーバー障害が発生しました', ?);
+
+query I
+EXECUTE snippet('障害');
+----
+[サーバー<mark>障害</mark>が発生しました]
