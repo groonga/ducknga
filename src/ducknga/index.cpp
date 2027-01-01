@@ -49,9 +49,10 @@ namespace {
 
 // Groonga's flags are signed int macros.
 // NOLINTBEGIN(bugprone-signed-bitwise,hicpp-signed-bitwise)
-constexpr grn_table_flags TABLE_FLAGS = GRN_OBJ_TABLE_HASH_KEY | GRN_OBJ_PERSISTENT;
-constexpr grn_table_flags LEXICON_FLAGS = GRN_OBJ_TABLE_PAT_KEY | GRN_OBJ_PERSISTENT;
-constexpr grn_column_flags INDEX_FLAGS = GRN_OBJ_COLUMN_INDEX | GRN_OBJ_WITH_POSITION | GRN_OBJ_PERSISTENT;
+constexpr grn_table_flags TABLE_FLAGS = GRN_OBJ_TABLE_HASH_KEY;
+constexpr grn_table_flags LEXICON_FLAGS = GRN_OBJ_TABLE_PAT_KEY;
+constexpr grn_column_flags INDEX_FLAGS = GRN_OBJ_COLUMN_INDEX | GRN_OBJ_WITH_POSITION;
+constexpr grn_table_flags PERSISTENT_FLAGS = GRN_OBJ_PERSISTENT;
 constexpr uint8_t TEXT_FLAGS = GRN_OBJ_DO_SHALLOW_COPY;
 // NOLINTEND(bugprone-signed-bitwise,hicpp-signed-bitwise)
 
@@ -102,13 +103,18 @@ DuckngaTextOptions ParseOptions(const case_insensitive_map_t<Value> &options) {
 DuckngaIndex::DuckngaIndex(const Identifier &name, IndexConstraintType constraint_type,
                            const vector<column_t> &column_ids, TableIOManager &table_io_manager,
                            const vector<unique_ptr<Expression>> &unbound_expressions, AttachedDatabase &db,
-                           const case_insensitive_map_t<Value> &options, const IndexStorageInfo &storage_info)
+                           const case_insensitive_map_t<Value> &options, const IndexStorageInfo &storage_info,
+                           bool is_delta_p)
     : BoundIndex(name, TYPE_NAME, constraint_type, column_ids, table_io_manager, unbound_expressions, db),
       ctx_owner(DuckngaOpenGroongaContext("ducknga")), ctx(ctx_owner.get()),
       storage(make_uniq<DuckngaIndexStorage>(ctx, table_io_manager.GetIndexBlockManager())), groonga_db(ctx, nullptr),
       text(ctx, TEXT_FLAGS) {
 	this->options = ParseOptions(options);
+	is_delta = is_delta_p;
 	ctx->encoding = GRN_ENC_UTF8;
+	if (is_delta) {
+		return;
+	}
 	grn_ctx_set_io_backend(ctx, storage->Backend());
 	CheckError("set IO backend");
 	if (storage_info.IsValid()) {
@@ -226,17 +232,13 @@ idx_t DuckngaIndex::TryDelete(IndexLock &lock, DataChunk &entries, Vector &row_i
 	for (idx_t i = 0; i < keys.size(); i++) {
 		auto value = values[i];
 		auto row_id = ids[i].GetValue();
-		// NULL isn't indexed. So there is nothing to delete.
-		bool deleted = !value.IsValid();
+		// A delta index has all rows in it including NULL.
+		auto deleted = is_delta && delta_texts.erase(row_id) > 0;
 		if (value.IsValid()) {
-			auto id = grn_table_get(ctx, table, &row_id, sizeof(row_t));
-			CheckError("find record");
-			if (id != GRN_ID_NIL) {
-				auto string = value.GetValue();
-				pending_deletes.push_back({id, string.GetString()});
-				pending_deletes_size += string.GetSize();
-				deleted = true;
-			}
+			deleted = AddPendingDeleteLocked(row_id, value.GetValue()) || deleted;
+		} else if (!is_delta) {
+			// NULL isn't indexed. So there is nothing to delete.
+			deleted = true;
 		}
 		if (deleted) {
 			if (deleted_sel) {
@@ -250,14 +252,59 @@ idx_t DuckngaIndex::TryDelete(IndexLock &lock, DataChunk &entries, Vector &row_i
 			n_non_deleted++;
 		}
 	}
-	if (pending_deletes_size > MAX_PENDING_DELETES_SIZE) {
-		ApplyPendingDeletesLocked();
-	}
 	return n_deleted;
 }
 
 bool DuckngaIndex::MergeIndexes(IndexLock &lock, BoundIndex &other_index) {
 	throw NotImplementedException("ducknga: DUCKNGA index doesn't support merging indexes");
+}
+
+bool DuckngaIndex::SupportsDeltaIndexes() const {
+	return true;
+}
+
+unique_ptr<BoundIndex> DuckngaIndex::CreateEmptyCopy(IndexConstraintType constraint_type) const {
+	case_insensitive_map_t<Value> copy_options;
+	copy_options[DUCKNGA_TOKENIZER_OPTION] = Value(options.tokenizer);
+	copy_options[DUCKNGA_NORMALIZER_OPTION] = Value(options.normalizer);
+	return make_uniq<DuckngaIndex>(name, constraint_type, GetColumnIds(), table_io_manager, unbound_expressions, db,
+	                               copy_options, IndexStorageInfo(), true);
+}
+
+ErrorData DuckngaIndex::MergeCheckpointDelta(IndexDeltaType type, BoundIndex &delta_index) {
+	try {
+		auto &delta = delta_index.Cast<DuckngaIndex>();
+		// The rows in row ID order.
+		vector<std::pair<row_t, string>> records;
+		{
+			lock_guard<mutex> guard(delta.groonga_lock);
+			for (auto &entry : delta.delta_texts) {
+				if (!entry.second.is_null) {
+					records.emplace_back(entry.first, entry.second.text);
+				}
+			}
+		}
+		lock_guard<mutex> guard(groonga_lock);
+		EnsureGroongaDatabaseLocked();
+		switch (type) {
+		case IndexDeltaType::ADDED_DATA_DURING_CHECKPOINT:
+			ApplyPendingDeletesLocked();
+			for (auto &record : records) {
+				AddRecordLocked(record.first, string_t(record.second));
+			}
+			break;
+		case IndexDeltaType::REMOVED_DATA_DURING_CHECKPOINT:
+			for (auto &record : records) {
+				AddPendingDeleteLocked(record.first, string_t(record.second));
+			}
+			break;
+		default:
+			throw InternalException("ducknga: index <%s>: unsupported delta type", name.GetIdentifierName());
+		}
+	} catch (std::exception &exception) {
+		return ErrorData(exception);
+	}
+	return ErrorData();
 }
 
 void DuckngaIndex::Vacuum(IndexLock &lock) {
@@ -310,17 +357,25 @@ IndexStorageInfo DuckngaIndex::SerializeToWAL(const case_insensitive_map_t<Value
 }
 
 void DuckngaIndex::CreateGroongaDatabase() {
-	groonga_db.reset(grn_db_create(ctx, DATABASE_PATH, nullptr));
+	// A delta index has a temporary database in memory. Temporary
+	// tables can't have names.
+	grn_table_flags persistent = is_delta ? 0U : PERSISTENT_FLAGS;
+	auto table_name = is_delta ? nullptr : TABLE_NAME;
+	auto lexicon_name = is_delta ? nullptr : LEXICON_NAME;
+	auto name_size = [](const char *name) {
+		return name ? static_cast<unsigned int>(strlen(name)) : 0U;
+	};
+	groonga_db.reset(grn_db_create(ctx, is_delta ? nullptr : DATABASE_PATH, nullptr));
 	CheckError("create database");
-	table = grn_table_create(ctx, TABLE_NAME, strlen(TABLE_NAME), nullptr, TABLE_FLAGS, grn_ctx_at(ctx, GRN_DB_INT64),
-	                         nullptr);
+	table = grn_table_create(ctx, table_name, name_size(table_name), nullptr, TABLE_FLAGS | persistent,
+	                         grn_ctx_at(ctx, GRN_DB_INT64), nullptr);
 	CheckError("create table");
-	lexicon = grn_table_create(ctx, LEXICON_NAME, strlen(LEXICON_NAME), nullptr, LEXICON_FLAGS,
+	lexicon = grn_table_create(ctx, lexicon_name, name_size(lexicon_name), nullptr, LEXICON_FLAGS | persistent,
 	                           grn_ctx_at(ctx, GRN_DB_SHORT_TEXT), nullptr);
 	CheckError("create lexicon");
 	SetModule(GRN_INFO_DEFAULT_TOKENIZER, DUCKNGA_TOKENIZER_OPTION, options.GetTokenizer());
 	SetModule(GRN_INFO_NORMALIZER, DUCKNGA_NORMALIZER_OPTION, options.GetNormalizer());
-	index = grn_column_create(ctx, lexicon, INDEX_NAME, strlen(INDEX_NAME), nullptr, INDEX_FLAGS, table);
+	index = grn_column_create(ctx, lexicon, INDEX_NAME, strlen(INDEX_NAME), nullptr, INDEX_FLAGS | persistent, table);
 	CheckError("create index");
 }
 
@@ -350,6 +405,7 @@ void DuckngaIndex::CloseGroongaDatabaseLocked() {
 	storage->Discard();
 	pending_deletes.clear();
 	pending_deletes_size = 0;
+	delta_texts.clear();
 	table = nullptr;
 	lexicon = nullptr;
 	index = nullptr;
@@ -385,6 +441,20 @@ void DuckngaIndex::ApplyPendingDeletesLocked() const {
 	pending_deletes_size = 0;
 }
 
+bool DuckngaIndex::AddPendingDeleteLocked(row_t row_id, const string_t &value) {
+	auto id = grn_table_get(ctx, table, &row_id, sizeof(row_t));
+	CheckError("find record");
+	if (id == GRN_ID_NIL) {
+		return false;
+	}
+	pending_deletes.push_back({id, value.GetString()});
+	pending_deletes_size += value.GetSize();
+	if (pending_deletes_size > MAX_PENDING_DELETES_SIZE) {
+		ApplyPendingDeletesLocked();
+	}
+	return true;
+}
+
 void DuckngaIndex::FlushLocked() {
 	if (!groonga_db) {
 		return;
@@ -416,6 +486,13 @@ void DuckngaIndex::AddKeysLocked(DataChunk &keys, Vector &row_ids) {
 			if (value.IsValid()) {
 				AddRecordLocked(row_id, value.GetValue());
 			}
+			if (is_delta) {
+				auto &delta_text = delta_texts[row_id];
+				delta_text.is_null = !value.IsValid();
+				if (value.IsValid()) {
+					delta_text.text = value.GetValue().GetString();
+				}
+			}
 		}
 	} catch (std::exception &exception) {
 		// DuckDB reverts only the chunks before a failed chunk. The rows
@@ -425,6 +502,9 @@ void DuckngaIndex::AddKeysLocked(DataChunk &keys, Vector &row_ids) {
 			for (idx_t i = 0; i < n_added; i++) {
 				auto value = values[i];
 				auto row_id = ids[i].GetValue();
+				if (is_delta) {
+					delta_texts.erase(row_id);
+				}
 				if (!value.IsValid()) {
 					continue;
 				}

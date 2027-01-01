@@ -47,7 +47,7 @@ public:
 	DuckngaIndex(const Identifier &name, IndexConstraintType constraint_type, const vector<column_t> &column_ids,
 	             TableIOManager &table_io_manager, const vector<unique_ptr<Expression>> &unbound_expressions,
 	             AttachedDatabase &db, const case_insensitive_map_t<Value> &options,
-	             const IndexStorageInfo &storage_info = IndexStorageInfo());
+	             const IndexStorageInfo &storage_info = IndexStorageInfo(), bool is_delta = false);
 
 	//! Adds evaluated keys in collections. It's for building an index.
 	//! Each collection has keys and row IDs. Records are added in
@@ -68,6 +68,9 @@ public:
 	                optional_ptr<SelectionVector> deleted_sel = nullptr,
 	                optional_ptr<SelectionVector> non_deleted_sel = nullptr) override;
 	bool MergeIndexes(IndexLock &lock, BoundIndex &other_index) override;
+	bool SupportsDeltaIndexes() const override;
+	unique_ptr<BoundIndex> CreateEmptyCopy(IndexConstraintType constraint_type) const override;
+	ErrorData MergeCheckpointDelta(IndexDeltaType type, BoundIndex &delta_index) override;
 	void Vacuum(IndexLock &lock) override;
 	idx_t GetInMemorySize(IndexLock &lock) const override;
 	void Verify(IndexLock &lock) override;
@@ -93,12 +96,25 @@ private:
 	void CloseGroongaDatabaseLocked();
 	//! Applies pending deletes in Groonga's record ID order.
 	void ApplyPendingDeletesLocked() const;
+	//! Deletes the record of the row later if it exists. Returns whether
+	//! it exists.
+	bool AddPendingDeleteLocked(row_t row_id, const string_t &value);
 	//! Writes all Groonga's changes back to the storage.
 	void FlushLocked();
 	IndexStorageInfo CreateStorageInfo(const case_insensitive_map_t<Value> &options);
 	void SetModule(grn_info_type type, const char *label, const string &module);
 
 	DuckngaTextOptions options;
+	//! A delta index (CreateEmptyCopy()) has a temporary Groonga
+	//! database in memory. It also keeps the texts of all rows including
+	//! NULL because merging needs them and deleting must know whether a
+	//! row is in it.
+	bool is_delta;
+	struct DeltaText {
+		bool is_null;
+		string text;
+	};
+	map<row_t, DeltaText> delta_texts;
 	//! Groonga's context must be used by only one thread at a time.
 	mutable mutex groonga_lock;
 	// Members are destroyed in reverse order: the buffer, then the
