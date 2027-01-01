@@ -32,24 +32,29 @@ INSERT INTO logs VALUES
   (5, 'groonga 障害 障害', 'warn');
 
 statement ok
+CREATE TABLE logs_without_index AS SELECT * FROM logs;
+
+statement ok
 CREATE INDEX logs_content ON logs USING DUCKNGA (content);
 
 # The score is the number of occurrences.
+foreach table logs logs_without_index
+
 query II
-SELECT id, ducknga_score() AS score FROM logs WHERE ducknga_query(content, '障害') ORDER BY score DESC, id;
+SELECT id, ducknga_score() AS score FROM ${table} WHERE ducknga_query(content, '障害') ORDER BY score DESC, id;
 ----
 1	3.0
 5	2.0
 2	1.0
 
 query II
-SELECT id, ducknga_score() FROM logs WHERE ducknga_match(content, '障害が発生') ORDER BY id;
+SELECT id, ducknga_score() FROM ${table} WHERE ducknga_match(content, '障害が発生') ORDER BY id;
 ----
 1	1.0
 2	1.0
 
 query II
-SELECT id, ducknga_score() FROM logs
+SELECT id, ducknga_score() FROM ${table}
 WHERE ducknga_query(content, '障害') AND ducknga_query(content, '発生')
 ORDER BY id;
 ----
@@ -57,24 +62,24 @@ ORDER BY id;
 2	2.0
 
 query I
-SELECT id FROM logs WHERE ducknga_query(content, '障害') ORDER BY ducknga_score() DESC LIMIT 1;
+SELECT id FROM ${table} WHERE ducknga_query(content, '障害') ORDER BY ducknga_score() DESC LIMIT 1;
 ----
 1
 
 query I
-SELECT id FROM logs WHERE ducknga_query(content, '障害') AND ducknga_score() >= 2 ORDER BY id;
+SELECT id FROM ${table} WHERE ducknga_query(content, '障害') AND ducknga_score() >= 2 ORDER BY id;
 ----
 1
 5
 
 query II
-SELECT level, sum(ducknga_score()) FROM logs WHERE ducknga_query(content, '障害') GROUP BY level ORDER BY level;
+SELECT level, sum(ducknga_score()) FROM ${table} WHERE ducknga_query(content, '障害') GROUP BY level ORDER BY level;
 ----
 error	4.0
 warn	2.0
 
 query II
-SELECT id, rank() OVER (ORDER BY ducknga_score() DESC) FROM logs WHERE ducknga_query(content, '障害') ORDER BY id;
+SELECT id, rank() OVER (ORDER BY ducknga_score() DESC) FROM ${table} WHERE ducknga_query(content, '障害') ORDER BY id;
 ----
 1	1
 2	3
@@ -82,7 +87,7 @@ SELECT id, rank() OVER (ORDER BY ducknga_score() DESC) FROM logs WHERE ducknga_q
 
 query III
 SELECT id, ducknga_score(), ducknga_snippet_html(content, '障害')
-FROM logs
+FROM ${table}
 WHERE ducknga_query(content, '障害') AND level = 'error'
 ORDER BY id;
 ----
@@ -94,13 +99,13 @@ statement ok
 BEGIN
 
 statement ok
-INSERT INTO logs VALUES (6, '障害障害障害障害', 'error');
+INSERT INTO ${table} VALUES (6, '障害障害障害障害', 'error');
 
 statement ok
-DELETE FROM logs WHERE id = 1;
+DELETE FROM ${table} WHERE id = 1;
 
 query II
-SELECT id, ducknga_score() FROM logs WHERE ducknga_query(content, '障害') ORDER BY id;
+SELECT id, ducknga_score() FROM ${table} WHERE ducknga_query(content, '障害') ORDER BY id;
 ----
 2	1.0
 5	2.0
@@ -109,10 +114,18 @@ SELECT id, ducknga_score() FROM logs WHERE ducknga_query(content, '障害') ORDE
 statement ok
 ROLLBACK
 
+endloop
+
 query II
 EXPLAIN SELECT id, ducknga_score() FROM logs WHERE ducknga_query(content, '障害');
 ----
 physical_plan	<REGEX>:.*Ducknga Scan.*DUCKNGA Index: logs_content.*
+
+# Without an index, each chunk is searched.
+query II
+EXPLAIN SELECT id, ducknga_score() FROM logs_without_index WHERE ducknga_query(content, '障害');
+----
+physical_plan	<REGEX>:.*Ducknga Scan.*DUCKNGA Index: none.*
 
 # Many rows.
 statement ok
@@ -120,22 +133,29 @@ CREATE TABLE many AS
 SELECT i, repeat('障害 ', (i % 5)::INTEGER) || 'text ' || i AS content FROM range(10000) t(i);
 
 statement ok
+CREATE TABLE many_without_index AS SELECT * FROM many;
+
+statement ok
 CREATE INDEX many_content ON many USING DUCKNGA (content);
 
+foreach table many many_without_index
+
 query III
-SELECT count(*), sum(ducknga_score()), max(ducknga_score()) FROM many WHERE ducknga_query(content, '障害');
+SELECT count(*), sum(ducknga_score()), max(ducknga_score()) FROM ${table} WHERE ducknga_query(content, '障害');
 ----
 8000	20000.0	4.0
 
 query II
-SELECT count(*), sum(ducknga_score()) FROM many WHERE ducknga_query(content, '障害') AND i < 1000;
+SELECT count(*), sum(ducknga_score()) FROM ${table} WHERE ducknga_query(content, '障害') AND i < 1000;
 ----
 800	2000.0
 
 query II
-SELECT i, ducknga_score() FROM many WHERE ducknga_query(content, '9999');
+SELECT i, ducknga_score() FROM ${table} WHERE ducknga_query(content, '9999');
 ----
 9999	1.0
+
+endloop
 
 # Errors
 statement error
@@ -150,7 +170,7 @@ SELECT id, ducknga_score() FROM logs WHERE ducknga_query(content, '障害') OR i
 
 statement error
 SELECT l.id, ducknga_score()
-FROM logs AS l JOIN logs AS n ON l.id = n.id
+FROM logs AS l JOIN logs_without_index AS n ON l.id = n.id
 WHERE ducknga_query(l.content, '障害') AND ducknga_query(n.content, '障害');
 ----
 <REGEX>:Invalid Input Error: ducknga_score\(\): ducknga_query\(\) and ducknga_match\(\) for only one table can be used.*
@@ -159,12 +179,3 @@ statement error
 SELECT level, ducknga_score() FROM logs WHERE ducknga_query(content, '障害') GROUP BY level;
 ----
 <REGEX>:Invalid Input Error: ducknga_score\(\) can be used only where the columns of the table can be used.*
-
-# DUCKNGA index is needed for now.
-statement ok
-CREATE TABLE logs_without_index AS SELECT * FROM logs;
-
-statement error
-SELECT id, ducknga_score() FROM logs_without_index WHERE ducknga_query(content, '障害');
-----
-<REGEX>:Invalid Input Error: ducknga_score\(\): DUCKNGA index for ducknga_query\(\) or ducknga_match\(\) is needed.*

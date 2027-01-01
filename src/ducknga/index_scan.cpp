@@ -72,9 +72,11 @@ constexpr column_t SCORE_COLUMN_OFFSET =
     (static_cast<column_t>('g') << 16U) | (static_cast<column_t>('r') << 8U) | static_cast<column_t>('n');
 constexpr column_t SCORE_COLUMN_ID = (static_cast<column_t>(1) << 63U) + SCORE_COLUMN_OFFSET;
 
-//! A scan of a table with ducknga_query()/ducknga_match() by a DUCKNGA
-//! index. The index searches the committed rows. The rows in the
-//! transaction local storage are searched per chunk because they
+//! A scan of a table with ducknga_query()/ducknga_match(). With an
+//! index, the index searches the committed rows. Without an index, the
+//! committed rows are scanned and each chunk is searched by a temporary
+//! index. It's used only when ducknga_score() is needed. The rows in the
+//! transaction local storage are always searched per chunk because they
 //! aren't in the index yet.
 class DuckngaScanBindData : public TableFunctionData {
 public:
@@ -94,11 +96,16 @@ public:
 		       options == other.options && text_column == other.text_column;
 	}
 
+	bool HasIndex() const {
+		return !index_name.GetIdentifierName().empty();
+	}
+
 	DuckTableEntry &table;
+	//! Empty without an index.
 	Identifier index_name;
 	string query;
-	//! For searching the local rows per chunk. They're the same as the
-	//! index.
+	//! For searching per chunk. They're the same as the index if there
+	//! is an index.
 	DuckngaTextOptions options;
 	//! The position of the text column in the column IDs.
 	idx_t text_column;
@@ -108,17 +115,21 @@ enum class DuckngaScanMode : uint8_t {
 	//! Fetch the committed rows by the row IDs from the index.
 	FETCH,
 	//! Scan the committed rows and keep the rows in the row IDs.
-	FILTER
+	FILTER,
+	//! Scan the committed rows and search each chunk (no index).
+	SEARCH
 };
 
 //! The rows are processed in parallel. Each thread claims a unit of
 //! work: a range of the row IDs (FETCH) or a row group of the committed
-//! rows (FILTER), then a row group of the transaction local rows.
+//! rows (FILTER/SEARCH), then a row group of the transaction local
+//! rows. The local rows are always searched per chunk because they
+//! aren't in the index yet.
 class DuckngaScanGlobalState : public GlobalTableFunctionState {
 public:
 	//! Row IDs must not be moved by vacuum until the scan finishes.
 	unique_ptr<StorageLockKey> vacuum_lock;
-	DuckngaScanMode mode = DuckngaScanMode::FETCH;
+	DuckngaScanMode mode = DuckngaScanMode::SEARCH;
 	//! The matched committed row IDs in ascending order and their scores.
 	vector<row_t> row_ids;
 	vector<double> scores;
@@ -130,19 +141,21 @@ public:
 	vector<idx_t> output_columns;
 	bool needs_score = false;
 
-	//! The columns read from the committed rows: the output columns
-	//! except the score, and the row ID.
+	//! The columns read from the committed rows. FETCH/FILTER: the
+	//! output columns except the score, and the row ID. SEARCH: the same
+	//! as search_column_ids.
 	vector<StorageIndex> committed_column_ids;
 	vector<LogicalType> committed_types;
-	//! The position of the row ID column in committed_column_ids.
+	//! The position of the row ID column in committed_column_ids
+	//! (FETCH/FILTER).
 	idx_t committed_row_id_column = 0;
 	//! The position of each output column in committed_column_ids.
 	//! INVALID_INDEX is the score.
 	vector<idx_t> committed_output_columns;
 	ParallelTableScanState committed_parallel_state;
 
-	//! The columns read to search each chunk of the local rows: the
-	//! output columns except the score, and the text column.
+	//! The columns read to search each chunk: the output columns except
+	//! the score, and the text column.
 	vector<StorageIndex> search_column_ids;
 	vector<LogicalType> search_types;
 	idx_t search_text_column = 0;
@@ -310,48 +323,56 @@ unique_ptr<GlobalTableFunctionState> DuckngaScanInitGlobal(ClientContext &contex
 		state->search_text_column = add_search_column(bind_data.text_column);
 	}
 
-	auto &attached = storage.GetAttached();
-	if (attached.GetVacuumRebuildIndexThreshold() > 0 ||
-	    StorageCompatibility::FromDatabase(attached).CanPersistRowIdGaps()) {
-		state->vacuum_lock = DuckTransactionManager::Get(attached).SharedVacuumLock();
-	}
-	auto entry = FindIndex(context, table, bind_data.index_name);
-	if (!entry) {
-		throw CatalogException("ducknga: DUCKNGA index isn't found: <%s>", bind_data.index_name.GetIdentifierName());
-	}
-	SearchIndex(entry->GetReadHandle<DuckngaIndex>(), bind_data.query, state->row_ids,
-	            state->needs_score ? &state->scores : nullptr);
-
-	for (auto position : state->output_columns) {
-		if (is_score(position)) {
-			state->committed_output_columns.push_back(DConstants::INVALID_INDEX);
-			continue;
-		}
-		auto &column_index = input.column_indexes[position];
-		state->committed_column_ids.push_back(table.GetStorageIndex(column_index));
-		state->committed_types.push_back(GetColumnType(table, column_index));
-		state->committed_output_columns.push_back(state->committed_column_ids.size() - 1);
-	}
-	state->committed_row_id_column = state->committed_column_ids.size();
-	state->committed_column_ids.emplace_back(COLUMN_IDENTIFIER_ROW_ID);
-	state->committed_types.emplace_back(LogicalType::ROW_TYPE);
-
-	// Fetching a row is slow for compressed columns: it initializes a
-	// segment scan per row. So rows are fetched only for few hits like
-	// the ART index scan. Otherwise the committed rows are scanned and
-	// filtered by the row IDs.
-	auto scan_percentage = Settings::Get<IndexScanPercentageSetting>(context);
-	auto scan_max_count = Settings::Get<IndexScanMaxCountSetting>(context);
-	auto n_committed_rows = storage.GetTotalRows();
-	auto max_fetch_count = MaxValue<idx_t>(
-	    scan_max_count, LossyNumericCast<idx_t>(static_cast<double>(n_committed_rows) * scan_percentage));
 	idx_t n_committed_batches = 0;
-	if (state->row_ids.size() > max_fetch_count) {
-		state->mode = DuckngaScanMode::FILTER;
+	if (bind_data.HasIndex()) {
+		auto &attached = storage.GetAttached();
+		if (attached.GetVacuumRebuildIndexThreshold() > 0 ||
+		    StorageCompatibility::FromDatabase(attached).CanPersistRowIdGaps()) {
+			state->vacuum_lock = DuckTransactionManager::Get(attached).SharedVacuumLock();
+		}
+		auto entry = FindIndex(context, table, bind_data.index_name);
+		if (!entry) {
+			throw CatalogException("ducknga: DUCKNGA index isn't found: <%s>",
+			                       bind_data.index_name.GetIdentifierName());
+		}
+		SearchIndex(entry->GetReadHandle<DuckngaIndex>(), bind_data.query, state->row_ids,
+		            state->needs_score ? &state->scores : nullptr);
+
+		for (auto position : state->output_columns) {
+			if (is_score(position)) {
+				state->committed_output_columns.push_back(DConstants::INVALID_INDEX);
+				continue;
+			}
+			auto &column_index = input.column_indexes[position];
+			state->committed_column_ids.push_back(table.GetStorageIndex(column_index));
+			state->committed_types.push_back(GetColumnType(table, column_index));
+			state->committed_output_columns.push_back(state->committed_column_ids.size() - 1);
+		}
+		state->committed_row_id_column = state->committed_column_ids.size();
+		state->committed_column_ids.emplace_back(COLUMN_IDENTIFIER_ROW_ID);
+		state->committed_types.emplace_back(LogicalType::ROW_TYPE);
+
+		// Fetching a row is slow for compressed columns: it initializes a
+		// segment scan per row. So rows are fetched only for few hits like
+		// the ART index scan. Otherwise the committed rows are scanned and
+		// filtered by the row IDs.
+		auto scan_percentage = Settings::Get<IndexScanPercentageSetting>(context);
+		auto scan_max_count = Settings::Get<IndexScanMaxCountSetting>(context);
+		auto n_committed_rows = storage.GetTotalRows();
+		auto max_fetch_count = MaxValue<idx_t>(
+		    scan_max_count, LossyNumericCast<idx_t>(static_cast<double>(n_committed_rows) * scan_percentage));
+		if (state->row_ids.size() > max_fetch_count) {
+			state->mode = DuckngaScanMode::FILTER;
+		} else {
+			state->mode = DuckngaScanMode::FETCH;
+			state->n_fetch_ranges = (state->row_ids.size() + STANDARD_VECTOR_SIZE - 1) / STANDARD_VECTOR_SIZE;
+			n_committed_batches = state->n_fetch_ranges;
+		}
 	} else {
-		state->mode = DuckngaScanMode::FETCH;
-		state->n_fetch_ranges = (state->row_ids.size() + STANDARD_VECTOR_SIZE - 1) / STANDARD_VECTOR_SIZE;
-		n_committed_batches = state->n_fetch_ranges;
+		state->mode = DuckngaScanMode::SEARCH;
+		state->committed_column_ids = state->search_column_ids;
+		state->committed_types = state->search_types;
+		state->committed_output_columns = state->search_output_columns;
 	}
 
 	// The committed rows and the local rows are handed out separately
@@ -549,6 +570,19 @@ bool ScanCommitted(ClientContext &context, const DuckngaScanBindData &bind_data,
 			return true;
 		}
 	}
+	case DuckngaScanMode::SEARCH:
+		while (true) {
+			chunk.Reset();
+			// Rows that aren't visible to the transaction are skipped.
+			if (!local_state.committed_scan_state.table_state.Scan(transaction, chunk)) {
+				return false;
+			}
+			if (chunk.size() == 0 || !SearchChunk(bind_data, state, local_state, chunk)) {
+				continue;
+			}
+			SetOutput(chunk, state.committed_output_columns, local_state.scores, output);
+			return true;
+		}
 	}
 	return false;
 }
@@ -620,7 +654,11 @@ InsertionOrderPreservingMap<string> DuckngaScanToString(TableFunctionToStringInp
 	auto &bind_data = input.bind_data->Cast<DuckngaScanBindData>();
 	InsertionOrderPreservingMap<string> result;
 	result["Table"] = bind_data.table.name.GetIdentifierName();
-	result["DUCKNGA Index"] = bind_data.index_name.GetIdentifierName();
+	if (bind_data.HasIndex()) {
+		result["DUCKNGA Index"] = bind_data.index_name.GetIdentifierName();
+	} else {
+		result["DUCKNGA Index"] = "none";
+	}
 	result["Query"] = bind_data.query;
 	return result;
 }
@@ -802,6 +840,30 @@ bool TakeQuery(ExpressionFilter &filter, const Expression &text_expression, cons
 	return true;
 }
 
+//! Finds the first search function for the text expression in
+//! expression and returns its options.
+optional_ptr<const DuckngaQueryBindData> FindSearchFunction(const Expression &expression,
+                                                            const Expression &text_expression) {
+	if (expression.GetExpressionClass() == ExpressionClass::BOUND_FUNCTION) {
+		auto &function = expression.Cast<BoundFunctionExpression>();
+		auto &arguments = function.GetChildren();
+		if (IsSearchFunction(function) && !arguments.empty() && arguments[0]->Equals(text_expression) &&
+		    function.BindInfo()) {
+			auto &bind_info = function.BindInfo()->Cast<DuckngaQueryBindData>();
+			if (!bind_info.query_is_null) {
+				return &bind_info;
+			}
+		}
+	}
+	optional_ptr<const DuckngaQueryBindData> found;
+	ExpressionIterator::EnumerateChildren(expression, [&](const Expression &child) {
+		if (!found) {
+			found = FindSearchFunction(child, text_expression);
+		}
+	});
+	return found;
+}
+
 void RewriteToScan(LogicalGet &get, DuckTableEntry &table, Identifier index_name, string query,
                    DuckngaTextOptions options, ProjectionIndex filter_index) {
 	if (get.dynamic_filters) {
@@ -872,7 +934,8 @@ void RemoveUnusedTextColumn(LogicalGet &get, ProjectionIndex text_index, const c
 }
 
 //! Rewrites a table scan with ducknga_query()/ducknga_match() to a
-//! DUCKNGA index scan.
+//! DUCKNGA index scan. If ducknga_score() is needed but there is no
+//! index, it's rewritten to a scan that searches each chunk.
 bool TryRewrite(ClientContext &context, LogicalGet &get, const column_binding_set_t &referenced) {
 	if (get.function.GetName().GetIdentifierName() != "seq_scan") {
 		return false;
@@ -892,42 +955,57 @@ bool TryRewrite(ClientContext &context, LogicalGet &get, const column_binding_se
 	auto &duck_table = table->Cast<DuckTableEntry>();
 	// The column in a single column table filter.
 	BoundReferenceExpression text_expression(LogicalType::VARCHAR, 0ULL);
-	for (auto filter_entry : get.table_filters) {
-		auto &column_index = get.GetColumnIndex(filter_entry.GetIndex());
-		if (column_index.IsVirtualColumn() || column_index.HasChildren()) {
-			continue;
+	// A filter for a column with an index is preferred. Without an index,
+	// each chunk is searched only when ducknga_score() is needed.
+	for (auto use_index : {true, false}) {
+		if (!use_index && !needs_score) {
+			return false;
 		}
-		auto &table_filter = filter_entry.Filter();
-		if (table_filter.filter_type != TableFilterType::EXPRESSION_FILTER) {
-			continue;
+		for (auto filter_entry : get.table_filters) {
+			auto &column_index = get.GetColumnIndex(filter_entry.GetIndex());
+			if (column_index.IsVirtualColumn() || column_index.HasChildren()) {
+				continue;
+			}
+			auto &table_filter = filter_entry.Filter();
+			if (table_filter.filter_type != TableFilterType::EXPRESSION_FILTER) {
+				continue;
+			}
+			auto &filter = table_filter.Cast<ExpressionFilter>();
+			if (!filter.column_indexes.empty()) {
+				continue;
+			}
+			Identifier index_name;
+			DuckngaTextOptions options;
+			if (use_index) {
+				auto entry = FindColumnIndex(context, duck_table, column_index.ToLogical());
+				if (!entry) {
+					continue;
+				}
+				auto index = entry->GetReadHandle<DuckngaIndex>();
+				index_name = index->GetIndexName();
+				options = index->GetOptions();
+			} else {
+				auto found = FindSearchFunction(*filter.expr, text_expression);
+				if (!found) {
+					continue;
+				}
+				options = found->options;
+			}
+			string query;
+			if (!TakeQuery(filter, text_expression, options, query)) {
+				continue;
+			}
+			auto filter_index = filter_entry.GetIndex();
+			if (!filter.expr) {
+				get.table_filters.RemoveFilterByColumnIndex(filter_index);
+			}
+			RewriteToScan(get, duck_table, std::move(index_name), std::move(query), std::move(options), filter_index);
+			RemoveUnusedTextColumn(get, filter_index, referenced);
+			return true;
 		}
-		auto &filter = table_filter.Cast<ExpressionFilter>();
-		if (!filter.column_indexes.empty()) {
-			continue;
-		}
-		auto entry = FindColumnIndex(context, duck_table, column_index.ToLogical());
-		if (!entry) {
-			continue;
-		}
-		auto index = entry->GetReadHandle<DuckngaIndex>();
-		auto options = index->GetOptions();
-		string query;
-		if (!TakeQuery(filter, text_expression, options, query)) {
-			continue;
-		}
-		auto filter_index = filter_entry.GetIndex();
-		if (!filter.expr) {
-			get.table_filters.RemoveFilterByColumnIndex(filter_index);
-		}
-		RewriteToScan(get, duck_table, index->GetIndexName(), std::move(query), std::move(options), filter_index);
-		RemoveUnusedTextColumn(get, filter_index, referenced);
-		return true;
 	}
-	if (needs_score) {
-		throw InvalidInputException("%s(): DUCKNGA index for %s() or %s() is needed", SCORE_FUNCTION_NAME,
-		                            DUCKNGA_QUERY_FUNCTION_NAME, DUCKNGA_MATCH_FUNCTION_NAME);
-	}
-	return false;
+	throw InvalidInputException("%s(): %s() or %s() must be in AND conditions of WHERE", SCORE_FUNCTION_NAME,
+	                            DUCKNGA_QUERY_FUNCTION_NAME, DUCKNGA_MATCH_FUNCTION_NAME);
 }
 
 void DuckngaOptimizeRecursive(ClientContext &context, unique_ptr<LogicalOperator> &plan,
