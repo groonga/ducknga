@@ -146,4 +146,27 @@ private:
 	grn::UniqueObj expr;
 };
 
+//! Matches the texts in a chunk with a query: they are indexed into a
+//! temporary index and searched. A blank query matches nothing.
+class GroongaChunkMatcher {
+public:
+	GroongaChunkMatcher(const char *function_name, const string &query, const DuckngaTextOptions &options);
+
+	//! Writes whether each text matches to result. A NULL text is NULL.
+	void MatchBoolean(const Vector &texts, idx_t count, Vector &result);
+
+private:
+	//! Searches texts and returns the result set or nullptr for a blank
+	//! query. The record IDs of texts are set to ids.
+	grn_obj *Search(const Vector &texts);
+
+	bool blank_query;
+	// query_context must be destroyed after the other Groonga objects.
+	GroongaQueryContext query_context;
+	grn_ctx *ctx;
+	grn::TextBulk text;
+	grn::UniqueObj result_set;
+	vector<grn_id> ids;
+};
+
 } // namespace duckdb

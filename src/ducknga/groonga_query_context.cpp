@@ -19,6 +19,9 @@
 #include "ducknga/groonga_query_context.hpp"
 
 #include "duckdb/common/exception.hpp"
+#include "duckdb/common/vector/flat_vector.hpp"
+#include "duckdb/common/vector/vector_iterator.hpp"
+#include "duckdb/common/vector/vector_writer.hpp"
 
 #include <cstring>
 
@@ -179,6 +182,63 @@ void GroongaQueryContext::SetModule(grn_obj *target, grn_info_type type, const c
 	CheckError("write lexicon module");
 	grn_obj_set_info(ctx, target, type, *value);
 	CheckError("set lexicon module");
+}
+
+GroongaChunkMatcher::GroongaChunkMatcher(const char *function_name, const string &query,
+                                         const DuckngaTextOptions &options)
+    : blank_query(DuckngaIsBlankQuery(query)), query_context(function_name, options), ctx(query_context.Context()),
+      text(ctx), result_set(ctx, nullptr) {
+	if (!blank_query) {
+		query_context.ParseQuery(query);
+	}
+}
+
+grn_obj *GroongaChunkMatcher::Search(const Vector &texts) {
+	result_set.reset();
+	if (blank_query) {
+		return nullptr;
+	}
+	auto table = query_context.Table();
+	grn_table_truncate(ctx, table);
+	query_context.CheckError("truncate table");
+	grn_table_truncate(ctx, query_context.Lexicon());
+	query_context.CheckError("truncate lexicon");
+
+	auto index = query_context.Index();
+	ids.clear();
+	for (auto entry : texts.Values<string_t>()) {
+		auto id = grn_table_add(ctx, table, nullptr, 0, nullptr);
+		query_context.CheckError("add record");
+		ids.push_back(id);
+		if (!entry.IsValid()) {
+			continue;
+		}
+		auto value = entry.GetValue();
+		grn_bulk_write_from(ctx, *text, value.GetData(), 0, value.GetSize());
+		query_context.CheckError("write value");
+		grn_column_index_update(ctx, index, id, 1, nullptr, *text);
+		query_context.CheckError("update index");
+	}
+
+	result_set.reset(grn_table_select(ctx, table, query_context.Expression(), nullptr, GRN_OP_OR));
+	query_context.CheckError("select");
+	return result_set.get();
+}
+
+void GroongaChunkMatcher::MatchBoolean(const Vector &texts, idx_t count, Vector &result) {
+	auto matched = Search(texts);
+	auto writer = FlatVector::Writer<bool>(result, count);
+	idx_t i = 0;
+	for (auto entry : texts.Values<string_t>()) {
+		if (!entry.IsValid()) {
+			writer.WriteNull();
+		} else if (!matched) {
+			writer.WriteValue(false);
+		} else {
+			writer.WriteValue(grn_table_get(ctx, matched, &ids[i], sizeof(grn_id)) != GRN_ID_NIL);
+		}
+		i++;
+	}
 }
 
 } // namespace duckdb
