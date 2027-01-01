@@ -53,6 +53,8 @@ constexpr grn_table_flags TABLE_FLAGS = GRN_OBJ_TABLE_HASH_KEY;
 constexpr grn_table_flags LEXICON_FLAGS = GRN_OBJ_TABLE_PAT_KEY;
 constexpr grn_column_flags INDEX_FLAGS = GRN_OBJ_COLUMN_INDEX | GRN_OBJ_WITH_POSITION;
 constexpr grn_table_flags PERSISTENT_FLAGS = GRN_OBJ_PERSISTENT;
+constexpr grn_table_sort_flags SORT_ASCENDING = GRN_TABLE_SORT_ASC;
+constexpr grn_table_sort_flags SORT_DESCENDING = GRN_TABLE_SORT_DESC;
 constexpr uint8_t TEXT_FLAGS = GRN_OBJ_DO_SHALLOW_COPY;
 // NOLINTEND(bugprone-signed-bitwise,hicpp-signed-bitwise)
 
@@ -191,17 +193,18 @@ DuckngaIndexStats DuckngaIndex::GetStats() const {
 	return {grn_table_size(ctx, table), grn_table_size(ctx, lexicon)};
 }
 
-void DuckngaIndex::Search(const string &query, vector<row_t> &row_ids, vector<double> *scores) const {
+bool DuckngaIndex::Search(const string &query, vector<row_t> &row_ids, vector<double> *scores,
+                          const DuckngaSearchLimit &limit) const {
 	row_ids.clear();
 	if (scores) {
 		scores->clear();
 	}
 	if (DuckngaIsBlankQuery(query)) {
-		return;
+		return false;
 	}
 	lock_guard<mutex> guard(groonga_lock);
 	if (!groonga_db) {
-		return;
+		return false;
 	}
 	ApplyPendingDeletesLocked();
 
@@ -210,16 +213,40 @@ void DuckngaIndex::Search(const string &query, vector<row_t> &row_ids, vector<do
 
 	grn::UniqueObj result(ctx, grn_table_select(ctx, table, expr.get(), nullptr, GRN_OP_OR));
 	CheckError("select");
+	auto n_hits = grn_table_size(ctx, result.get());
+	auto truncated = limit.order != DuckngaSearchOrder::NONE && n_hits > limit.limit;
+	// Sorting by score is done by Groonga. Sorting by row ID is done
+	// here because Groonga's sort by _key is slower than converting all
+	// hits to row IDs and selecting the smallest ones.
+	auto sort_by_groonga = truncated && limit.order != DuckngaSearchOrder::ROW_ID;
 	unique_ptr<GroongaScoreReader> score_reader;
-	if (scores) {
+	if (scores || sort_by_groonga) {
 		score_reader = make_uniq<GroongaScoreReader>(ctx, result.get(), tag);
 	}
+	// The values of the sorted table are the record IDs of result.
+	grn::UniqueObj sorted(ctx, nullptr);
+	if (sort_by_groonga) {
+		grn_table_sort_key sort_key {};
+		sort_key.key = score_reader->Accessor();
+		sort_key.flags = limit.order == DuckngaSearchOrder::SCORE_DESCENDING ? SORT_DESCENDING : SORT_ASCENDING;
+		sorted.reset(grn_table_create(ctx, nullptr, 0, nullptr, GRN_OBJ_TABLE_NO_KEY, nullptr, result.get()));
+		CheckError("create sorted table");
+		grn_table_sort(ctx, result.get(), 0, NumericCast<int>(limit.limit), sorted.get(), &sort_key, 1);
+		CheckError("sort");
+	}
+
 	vector<std::pair<row_t, double>> hits;
-	hits.reserve(grn_table_size(ctx, result.get()));
-	auto cursor = grn_table_cursor_open(ctx, result.get(), nullptr, 0, nullptr, 0, 0, -1, 0);
+	hits.reserve(sort_by_groonga ? limit.limit : n_hits);
+	auto cursor = grn_table_cursor_open(ctx, sorted ? sorted.get() : result.get(), nullptr, 0, nullptr, 0, 0, -1, 0);
 	CheckError("open cursor");
-	grn_id result_id;
-	while ((result_id = grn_table_cursor_next(ctx, cursor)) != GRN_ID_NIL) {
+	grn_id id;
+	while ((id = grn_table_cursor_next(ctx, cursor)) != GRN_ID_NIL) {
+		auto result_id = id;
+		if (sorted) {
+			void *value = nullptr;
+			grn_table_cursor_get_value(ctx, cursor, &value);
+			memcpy(&result_id, value, sizeof(grn_id));
+		}
 		grn_id record_id = GRN_ID_NIL;
 		if (grn_table_get_key(ctx, result.get(), result_id, &record_id, sizeof(grn_id)) != sizeof(grn_id)) {
 			continue;
@@ -228,12 +255,14 @@ void DuckngaIndex::Search(const string &query, vector<row_t> &row_ids, vector<do
 		if (grn_table_get_key(ctx, table, record_id, &row_id, sizeof(row_t)) != sizeof(row_t)) {
 			continue;
 		}
-		hits.emplace_back(row_id, score_reader ? score_reader->Read(result_id) : 0.0);
+		hits.emplace_back(row_id, scores ? score_reader->Read(result_id) : 0.0);
 	}
 	grn_table_cursor_close(ctx, cursor);
 	CheckError("close cursor");
-	// Record IDs of deleted rows are reused. So they aren't in row ID
-	// order.
+	if (truncated && !sort_by_groonga) {
+		std::nth_element(hits.begin(), hits.begin() + NumericCast<int64_t>(limit.limit), hits.end());
+		hits.resize(limit.limit);
+	}
 	std::sort(hits.begin(), hits.end());
 	row_ids.reserve(hits.size());
 	if (scores) {
@@ -245,6 +274,7 @@ void DuckngaIndex::Search(const string &query, vector<row_t> &row_ids, vector<do
 			scores->push_back(hit.second);
 		}
 	}
+	return truncated;
 }
 
 ErrorData DuckngaIndex::Append(IndexLock &lock, DataChunk &chunk, Vector &row_ids) {

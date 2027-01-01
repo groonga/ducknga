@@ -172,3 +172,34 @@ SELECT count(*) FROM many WHERE ducknga_query(content, '障害');
 ----
 33333
 
+# LIMIT pushdown also searches the delta indexes.
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM many;
+----
+50000
+
+statement ok con2
+DELETE FROM many WHERE i < 50000;
+
+query I con1
+SELECT i FROM many WHERE ducknga_query(content, '障害') LIMIT 2;
+----
+1
+5
+
+query II con1
+EXPLAIN SELECT i FROM many WHERE ducknga_query(content, '障害') LIMIT 2;
+----
+physical_plan	<REGEX>:.*Ducknga Scan.*Limit: 2.*
+
+query I con2
+SELECT i FROM many WHERE ducknga_query(content, '障害') LIMIT 2;
+----
+50003
+50005
+
+statement ok con1
+COMMIT

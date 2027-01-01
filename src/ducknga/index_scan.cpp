@@ -27,6 +27,7 @@
 #include "duckdb/common/storage_compatibility.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/common/vector/vector_iterator.hpp"
+#include "duckdb/common/vector/vector_writer.hpp"
 #include "duckdb/function/table/table_scan.hpp"
 #include "duckdb/function/table_function.hpp"
 #include "duckdb/main/attached_database.hpp"
@@ -43,6 +44,9 @@
 #include "duckdb/planner/filter/expression_filter.hpp"
 #include "duckdb/planner/logical_operator_visitor.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
+#include "duckdb/planner/operator/logical_limit.hpp"
+#include "duckdb/planner/operator/logical_projection.hpp"
+#include "duckdb/planner/operator/logical_top_n.hpp"
 #include "duckdb/planner/table_filter_set.hpp"
 #include "duckdb/storage/data_table.hpp"
 #include "duckdb/storage/table/data_table_info.hpp"
@@ -87,13 +91,16 @@ public:
 	}
 
 	unique_ptr<FunctionData> Copy() const override {
-		return make_uniq<DuckngaScanBindData>(table, index_name, query, options, text_column);
+		auto copy = make_uniq<DuckngaScanBindData>(table, index_name, query, options, text_column);
+		copy->limit = limit;
+		return std::move(copy);
 	}
 
 	bool Equals(const FunctionData &other_p) const override {
 		auto &other = other_p.Cast<DuckngaScanBindData>();
 		return &table == &other.table && index_name == other.index_name && query == other.query &&
-		       options == other.options && text_column == other.text_column;
+		       options == other.options && text_column == other.text_column && limit.order == other.limit.order &&
+		       limit.limit == other.limit.limit;
 	}
 
 	bool HasIndex() const {
@@ -109,6 +116,10 @@ public:
 	DuckngaTextOptions options;
 	//! The position of the text column in the column IDs.
 	idx_t text_column;
+	//! Set by LIMIT pushdown. The scan returns at least the first
+	//! limit.limit visible committed rows in the order and all local
+	//! rows. LIMIT or ORDER BY ... LIMIT above the scan picks the rows.
+	DuckngaSearchLimit limit;
 };
 
 enum class DuckngaScanMode : uint8_t {
@@ -238,9 +249,9 @@ LogicalType GetColumnType(DuckTableEntry &table, const ColumnIndex &column_index
 //! rows that are deleted but may be still visible to other transactions
 //! and the rows that are added during a checkpoint. Invisible rows are
 //! removed when they are read from the table.
-void SearchIndex(const IndexReadHandle<DuckngaIndex> &index, const string &query, vector<row_t> &row_ids,
-                 vector<double> *scores) {
-	index->Search(query, row_ids, scores);
+bool SearchIndex(const IndexReadHandle<DuckngaIndex> &index, const string &query, vector<row_t> &row_ids,
+                 vector<double> *scores, const DuckngaSearchLimit &limit) {
+	auto truncated = index->Search(query, row_ids, scores, limit);
 	for (auto type : {IndexDeltaType::DELETED_ROWS_IN_USE, IndexDeltaType::ADDED_DATA_DURING_CHECKPOINT}) {
 		auto delta = index.FindDelta(type);
 		if (!delta) {
@@ -248,7 +259,7 @@ void SearchIndex(const IndexReadHandle<DuckngaIndex> &index, const string &query
 		}
 		vector<row_t> delta_row_ids;
 		vector<double> delta_scores;
-		delta->Search(query, delta_row_ids, scores ? &delta_scores : nullptr);
+		truncated = delta->Search(query, delta_row_ids, scores ? &delta_scores : nullptr, limit) || truncated;
 		if (delta_row_ids.empty()) {
 			continue;
 		}
@@ -275,6 +286,26 @@ void SearchIndex(const IndexReadHandle<DuckngaIndex> &index, const string &query
 			*scores = std::move(merged_scores);
 		}
 	}
+	return truncated;
+}
+
+//! Counts the rows in row_ids that are visible to transaction.
+idx_t CountVisibleRows(ClientContext &context, DuckTransaction &transaction, DataTable &storage,
+                       vector<row_t> &row_ids) {
+	vector<StorageIndex> column_ids;
+	column_ids.emplace_back(COLUMN_IDENTIFIER_ROW_ID);
+	DataChunk chunk;
+	chunk.Initialize(context, {LogicalType::ROW_TYPE});
+	ColumnFetchState fetch_state;
+	idx_t n_visible = 0;
+	for (idx_t start = 0; start < row_ids.size(); start += STANDARD_VECTOR_SIZE) {
+		auto count = MinValue<idx_t>(row_ids.size() - start, STANDARD_VECTOR_SIZE);
+		Vector vector(LogicalType::ROW_TYPE, data_ptr_cast(row_ids.data() + start), count);
+		chunk.Reset();
+		storage.Fetch(transaction, chunk, column_ids, vector, count, fetch_state);
+		n_visible += chunk.size();
+	}
+	return n_visible;
 }
 
 unique_ptr<GlobalTableFunctionState> DuckngaScanInitGlobal(ClientContext &context, TableFunctionInitInput &input) {
@@ -335,8 +366,30 @@ unique_ptr<GlobalTableFunctionState> DuckngaScanInitGlobal(ClientContext &contex
 			throw CatalogException("ducknga: DUCKNGA index isn't found: <%s>",
 			                       bind_data.index_name.GetIdentifierName());
 		}
-		SearchIndex(entry->GetReadHandle<DuckngaIndex>(), bind_data.query, state->row_ids,
-		            state->needs_score ? &state->scores : nullptr);
+		{
+			auto index = entry->GetReadHandle<DuckngaIndex>();
+			auto *scores = state->needs_score ? &state->scores : nullptr;
+			if (bind_data.limit.order == DuckngaSearchOrder::NONE) {
+				SearchIndex(index, bind_data.query, state->row_ids, scores, DuckngaSearchLimit());
+			} else {
+				// Some of the first hits may be invisible to the
+				// transaction. Search more hits until enough hits are
+				// visible.
+				auto limit = bind_data.limit;
+				limit.limit = MaxValue<idx_t>(bind_data.limit.limit * 2, 64);
+				while (true) {
+					auto truncated = SearchIndex(index, bind_data.query, state->row_ids, scores, limit);
+					if (!truncated) {
+						break;
+					}
+					auto &transaction = DuckTransaction::Get(context, table.catalog);
+					if (CountVisibleRows(context, transaction, storage, state->row_ids) >= bind_data.limit.limit) {
+						break;
+					}
+					limit.limit *= 4;
+				}
+			}
+		}
 
 		for (auto position : state->output_columns) {
 			if (is_score(position)) {
@@ -361,7 +414,7 @@ unique_ptr<GlobalTableFunctionState> DuckngaScanInitGlobal(ClientContext &contex
 		auto n_committed_rows = storage.GetTotalRows();
 		auto max_fetch_count = MaxValue<idx_t>(
 		    scan_max_count, LossyNumericCast<idx_t>(static_cast<double>(n_committed_rows) * scan_percentage));
-		if (state->row_ids.size() > max_fetch_count) {
+		if (state->row_ids.size() > max_fetch_count && bind_data.limit.order == DuckngaSearchOrder::NONE) {
 			state->mode = DuckngaScanMode::FILTER;
 		} else {
 			state->mode = DuckngaScanMode::FETCH;
@@ -660,6 +713,19 @@ InsertionOrderPreservingMap<string> DuckngaScanToString(TableFunctionToStringInp
 		result["DUCKNGA Index"] = "none";
 	}
 	result["Query"] = bind_data.query;
+	switch (bind_data.limit.order) {
+	case DuckngaSearchOrder::NONE:
+		break;
+	case DuckngaSearchOrder::ROW_ID:
+		result["Limit"] = to_string(bind_data.limit.limit);
+		break;
+	case DuckngaSearchOrder::SCORE_DESCENDING:
+		result["Limit"] = to_string(bind_data.limit.limit) + " (score DESC)";
+		break;
+	case DuckngaSearchOrder::SCORE_ASCENDING:
+		result["Limit"] = to_string(bind_data.limit.limit) + " (score ASC)";
+		break;
+	}
 	return result;
 }
 
@@ -886,6 +952,9 @@ bool HasScoreColumn(const LogicalGet &get) {
 	return false;
 }
 
+//! Rewrites a table scan with ducknga_query()/ducknga_match() to a
+//! DUCKNGA index scan. If ducknga_score() is needed but there is no
+//! index, it's rewritten to a scan that searches each chunk.
 //! Collects the column bindings that are referenced in plan.
 void CollectReferencedBindings(const Expression &expression, column_binding_set_t &bindings) {
 	if (expression.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
@@ -933,9 +1002,6 @@ void RemoveUnusedTextColumn(LogicalGet &get, ProjectionIndex text_index, const c
 	get.projection_ids = std::move(projection_ids);
 }
 
-//! Rewrites a table scan with ducknga_query()/ducknga_match() to a
-//! DUCKNGA index scan. If ducknga_score() is needed but there is no
-//! index, it's rewritten to a scan that searches each chunk.
 bool TryRewrite(ClientContext &context, LogicalGet &get, const column_binding_set_t &referenced) {
 	if (get.function.GetName().GetIdentifierName() != "seq_scan") {
 		return false;
@@ -1018,10 +1084,103 @@ void DuckngaOptimizeRecursive(ClientContext &context, unique_ptr<LogicalOperator
 	}
 }
 
+//! Returns the ducknga_scan with an index below op through projections.
+//! binding is changed to the binding in the scan.
+optional_ptr<LogicalGet> FindScanBelow(LogicalOperator &op, optional_ptr<ColumnBinding> binding) {
+	reference<LogicalOperator> current = *op.children[0];
+	while (true) {
+		auto &child = current.get();
+		if (child.type == LogicalOperatorType::LOGICAL_PROJECTION) {
+			auto &projection = child.Cast<LogicalProjection>();
+			if (binding) {
+				if (binding->table_index != projection.table_index) {
+					return nullptr;
+				}
+				auto &expression = projection.expressions[binding->column_index.GetIndex()];
+				if (expression->GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
+					return nullptr;
+				}
+				*binding = expression->Cast<BoundColumnRefExpression>().Binding();
+			}
+			current = *child.children[0];
+			continue;
+		}
+		if (child.type != LogicalOperatorType::LOGICAL_GET) {
+			return nullptr;
+		}
+		auto &get = child.Cast<LogicalGet>();
+		if (get.function.GetName().GetIdentifierName() != SCAN_FUNCTION_NAME ||
+		    !get.bind_data->Cast<DuckngaScanBindData>().HasIndex()) {
+			return nullptr;
+		}
+		// Rows filtered above the scan would make the limit too small.
+		if (get.table_filters.HasFilters()) {
+			return nullptr;
+		}
+		if (binding && binding->table_index != get.table_index) {
+			return nullptr;
+		}
+		return &get;
+	}
+}
+
+//! Pushes LIMIT and ORDER BY ducknga_score() LIMIT down to ducknga_scan
+//! with an index. Only the first hits are converted to row IDs and read.
+void PushDownLimit(unique_ptr<LogicalOperator> &op) {
+	for (auto &child : op->children) {
+		PushDownLimit(child);
+	}
+	optional_ptr<LogicalGet> get;
+	DuckngaSearchLimit limit;
+	if (op->type == LogicalOperatorType::LOGICAL_LIMIT) {
+		auto &logical_limit = op->Cast<LogicalLimit>();
+		if (logical_limit.limit_val.Type() != LimitNodeType::CONSTANT_VALUE) {
+			return;
+		}
+		auto offset_type = logical_limit.offset_val.Type();
+		if (offset_type != LimitNodeType::UNSET && offset_type != LimitNodeType::CONSTANT_VALUE) {
+			return;
+		}
+		limit.order = DuckngaSearchOrder::ROW_ID;
+		limit.limit = logical_limit.limit_val.GetConstantValue();
+		if (offset_type == LimitNodeType::CONSTANT_VALUE) {
+			limit.limit += logical_limit.offset_val.GetConstantValue();
+		}
+		get = FindScanBelow(*op, nullptr);
+	} else if (op->type == LogicalOperatorType::LOGICAL_TOP_N) {
+		auto &top_n = op->Cast<LogicalTopN>();
+		// Ties with other sort keys aren't supported.
+		if (top_n.orders.size() != 1) {
+			return;
+		}
+		auto &order = top_n.orders[0];
+		if (order.expression->GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
+			return;
+		}
+		ColumnBinding binding = order.expression->Cast<BoundColumnRefExpression>().Binding();
+		get = FindScanBelow(*op, &binding);
+		if (!get || get->GetColumnIds()[binding.column_index.GetIndex()].GetPrimaryIndex() != SCORE_COLUMN_ID) {
+			return;
+		}
+		limit.order = order.type == OrderType::DESCENDING ? DuckngaSearchOrder::SCORE_DESCENDING
+		                                                  : DuckngaSearchOrder::SCORE_ASCENDING;
+		limit.limit = top_n.limit + top_n.offset;
+	}
+	if (!get || limit.limit == 0) {
+		return;
+	}
+	auto &bind_data = get->bind_data->Cast<DuckngaScanBindData>();
+	if (bind_data.limit.order != DuckngaSearchOrder::NONE) {
+		return;
+	}
+	bind_data.limit = limit;
+}
+
 void DuckngaOptimize(OptimizerExtensionInput &input, unique_ptr<LogicalOperator> &plan) {
 	column_binding_set_t referenced;
 	CollectReferencedBindings(*plan, referenced);
 	DuckngaOptimizeRecursive(input.context, plan, referenced);
+	PushDownLimit(plan);
 }
 
 //===--------------------------------------------------------------------===//

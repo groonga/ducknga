@@ -30,6 +30,23 @@
 
 namespace duckdb {
 
+//! Which hits Search() returns when the number of hits is limited.
+enum class DuckngaSearchOrder : uint8_t {
+	//! All hits.
+	NONE,
+	//! The hits with the smallest row IDs.
+	ROW_ID,
+	//! The hits with the largest scores.
+	SCORE_DESCENDING,
+	//! The hits with the smallest scores.
+	SCORE_ASCENDING
+};
+
+struct DuckngaSearchLimit {
+	DuckngaSearchOrder order = DuckngaSearchOrder::NONE;
+	idx_t limit = 0;
+};
+
 struct DuckngaIndexStats {
 	idx_t n_records;
 	idx_t n_terms;
@@ -57,8 +74,11 @@ public:
 	DuckngaIndexStats GetStats() const;
 	//! Sets the row IDs that match query in ascending order. query is in
 	//! Groonga's query syntax. If scores isn't nullptr, the score of each
-	//! row is set to it in the same order.
-	void Search(const string &query, vector<row_t> &row_ids, vector<double> *scores) const;
+	//! row is set to it in the same order. If limit has an order, only
+	//! the first limit.limit hits in the order are set and true is
+	//! returned when some hits are dropped.
+	bool Search(const string &query, vector<row_t> &row_ids, vector<double> *scores,
+	            const DuckngaSearchLimit &limit = DuckngaSearchLimit()) const;
 	const DuckngaTextOptions &GetOptions() const {
 		return options;
 	}
