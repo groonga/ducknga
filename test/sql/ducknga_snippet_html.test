@@ -118,3 +118,24 @@ query I
 EXECUTE snippet('障害');
 ----
 [サーバー<mark>障害</mark>が発生しました]
+
+# Options
+query I
+SELECT ducknga_snippet_html('0123456789 障害 0123456789 障害 0123456789', '障害', width := 20, max_n_results := 1);
+----
+[456789 <mark>障害</mark> 012345]
+
+query I
+SELECT ducknga_snippet_html('ｶﾀｶﾅ', 'カタカナ', normalizer := 'NormalizerAuto');
+----
+[<mark>ｶﾀｶﾅ</mark>]
+
+statement error
+SELECT ducknga_snippet_html('障害', '障害', width := 0);
+----
+<REGEX>:Binder Error: ducknga_snippet_html: width must be positive.*
+
+statement error
+SELECT ducknga_snippet_html('障害', '障害', max_n_results := NULL);
+----
+<REGEX>:Binder Error: ducknga_snippet_html: max_n_results must be a non-NULL constant.*
