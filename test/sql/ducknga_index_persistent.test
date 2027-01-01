@@ -42,6 +42,11 @@ SELECT id FROM logs WHERE ducknga_query(content, '障害');
 ----
 1
 
+query II
+SELECT id, ducknga_score() FROM logs WHERE ducknga_query(content, '障害');
+----
+1	1.0
+
 # The index is saved on checkpoint.
 statement ok
 CHECKPOINT;

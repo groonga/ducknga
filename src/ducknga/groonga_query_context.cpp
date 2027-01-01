@@ -201,6 +201,27 @@ void GroongaQueryContext::SetModule(grn_obj *target, grn_info_type type, const c
 	CheckError("set lexicon module");
 }
 
+GroongaScoreReader::GroongaScoreReader(grn_ctx *ctx_p, grn_obj *result_set, const string &tag)
+    : ctx(ctx_p), accessor(ctx, grn_obj_column(ctx, result_set, GRN_COLUMN_NAME_SCORE, GRN_COLUMN_NAME_SCORE_LEN)) {
+	if (ctx->rc != GRN_SUCCESS) {
+		throw IOException("%s: failed to get score accessor: %s", tag, ctx->errbuf);
+	}
+	// NOLINTNEXTLINE(bugprone-signed-bitwise,hicpp-signed-bitwise)
+	GRN_FLOAT_INIT(&value, 0);
+}
+
+GroongaScoreReader::~GroongaScoreReader() {
+	GRN_OBJ_FIN(ctx, &value);
+}
+
+double GroongaScoreReader::Read(grn_id result_id) {
+	// NOLINTBEGIN(bugprone-signed-bitwise,hicpp-signed-bitwise,cppcoreguidelines-pro-type-cstyle-cast)
+	GRN_BULK_REWIND(&value);
+	grn_obj_get_value(ctx, accessor.get(), result_id, &value);
+	return GRN_FLOAT_VALUE(&value);
+	// NOLINTEND(bugprone-signed-bitwise,hicpp-signed-bitwise,cppcoreguidelines-pro-type-cstyle-cast)
+}
+
 GroongaChunkMatcher::GroongaChunkMatcher(const char *function_name, const string &query,
                                          const DuckngaTextOptions &options)
     : blank_query(DuckngaIsBlankQuery(query)), query_context(function_name, options), ctx(query_context.Context()),
@@ -242,15 +263,27 @@ grn_obj *GroongaChunkMatcher::Search(const Vector &texts) {
 	return result_set.get();
 }
 
-idx_t GroongaChunkMatcher::Match(const Vector &texts, idx_t count, SelectionVector &selection) {
+idx_t GroongaChunkMatcher::Match(const Vector &texts, idx_t count, SelectionVector &selection, vector<double> *scores) {
+	if (scores) {
+		scores->clear();
+	}
 	auto result = Search(texts);
 	if (!result) {
 		return 0;
 	}
+	unique_ptr<GroongaScoreReader> score_reader;
+	if (scores) {
+		score_reader = make_uniq<GroongaScoreReader>(ctx, result, query_context.FunctionName());
+	}
 	idx_t n_matched = 0;
 	for (idx_t i = 0; i < count; i++) {
-		if (grn_table_get(ctx, result, &ids[i], sizeof(grn_id)) != GRN_ID_NIL) {
-			selection.set_index(n_matched++, i);
+		auto result_id = grn_table_get(ctx, result, &ids[i], sizeof(grn_id));
+		if (result_id == GRN_ID_NIL) {
+			continue;
+		}
+		selection.set_index(n_matched++, i);
+		if (score_reader) {
+			scores->push_back(score_reader->Read(result_id));
 		}
 	}
 	return n_matched;

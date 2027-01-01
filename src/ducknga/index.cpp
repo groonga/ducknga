@@ -191,8 +191,11 @@ DuckngaIndexStats DuckngaIndex::GetStats() const {
 	return {grn_table_size(ctx, table), grn_table_size(ctx, lexicon)};
 }
 
-void DuckngaIndex::Search(const string &query, vector<row_t> &row_ids) const {
+void DuckngaIndex::Search(const string &query, vector<row_t> &row_ids, vector<double> *scores) const {
 	row_ids.clear();
+	if (scores) {
+		scores->clear();
+	}
 	if (DuckngaIsBlankQuery(query)) {
 		return;
 	}
@@ -202,12 +205,17 @@ void DuckngaIndex::Search(const string &query, vector<row_t> &row_ids) const {
 	}
 	ApplyPendingDeletesLocked();
 
-	auto expr = DuckngaParseQuery(ctx, table, index, query,
-	                              StringUtil::Format("ducknga: index <%s>", name.GetIdentifierName()));
+	auto tag = StringUtil::Format("ducknga: index <%s>", name.GetIdentifierName());
+	auto expr = DuckngaParseQuery(ctx, table, index, query, tag);
 
 	grn::UniqueObj result(ctx, grn_table_select(ctx, table, expr.get(), nullptr, GRN_OP_OR));
 	CheckError("select");
-	row_ids.reserve(grn_table_size(ctx, result.get()));
+	unique_ptr<GroongaScoreReader> score_reader;
+	if (scores) {
+		score_reader = make_uniq<GroongaScoreReader>(ctx, result.get(), tag);
+	}
+	vector<std::pair<row_t, double>> hits;
+	hits.reserve(grn_table_size(ctx, result.get()));
 	auto cursor = grn_table_cursor_open(ctx, result.get(), nullptr, 0, nullptr, 0, 0, -1, 0);
 	CheckError("open cursor");
 	grn_id result_id;
@@ -220,13 +228,23 @@ void DuckngaIndex::Search(const string &query, vector<row_t> &row_ids) const {
 		if (grn_table_get_key(ctx, table, record_id, &row_id, sizeof(row_t)) != sizeof(row_t)) {
 			continue;
 		}
-		row_ids.push_back(row_id);
+		hits.emplace_back(row_id, score_reader ? score_reader->Read(result_id) : 0.0);
 	}
 	grn_table_cursor_close(ctx, cursor);
 	CheckError("close cursor");
 	// Record IDs of deleted rows are reused. So they aren't in row ID
 	// order.
-	std::sort(row_ids.begin(), row_ids.end());
+	std::sort(hits.begin(), hits.end());
+	row_ids.reserve(hits.size());
+	if (scores) {
+		scores->reserve(hits.size());
+	}
+	for (auto &hit : hits) {
+		row_ids.push_back(hit.first);
+		if (scores) {
+			scores->push_back(hit.second);
+		}
+	}
 }
 
 ErrorData DuckngaIndex::Append(IndexLock &lock, DataChunk &chunk, Vector &row_ids) {

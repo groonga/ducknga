@@ -56,11 +56,11 @@ statement ok con2
 INSERT INTO logs VALUES (5, '障害が再発しました');
 
 # con1 still sees the deleted rows and the old values.
-query I con1
-SELECT id FROM logs WHERE ducknga_query(content, '障害') ORDER BY id;
+query II con1
+SELECT id, ducknga_score() FROM logs WHERE ducknga_query(content, '障害') ORDER BY id;
 ----
-1
-2
+1	2.0
+2	1.0
 
 query I con1
 SELECT count(*) FROM logs WHERE ducknga_query(content, '復旧');
@@ -73,10 +73,10 @@ EXPLAIN SELECT id FROM logs WHERE ducknga_query(content, '障害');
 physical_plan	<REGEX>:.*Ducknga Scan.*DUCKNGA Index: logs_content.*
 
 # con2 sees the new values.
-query I con2
-SELECT id FROM logs WHERE ducknga_query(content, '障害') ORDER BY id;
+query II con2
+SELECT id, ducknga_score() FROM logs WHERE ducknga_query(content, '障害') ORDER BY id;
 ----
-5
+5	1.0
 
 query I con2
 SELECT id FROM logs WHERE ducknga_query(content, '復旧') ORDER BY id;
@@ -113,10 +113,10 @@ DELETE FROM many WHERE i % 2 = 0;
 statement ok con2
 UPDATE many SET content = 'updated ' || i WHERE i % 3 = 0;
 
-query I con1
-SELECT count(*) FROM many WHERE ducknga_query(content, '障害');
+query II con1
+SELECT count(*), sum(ducknga_score()) FROM many WHERE ducknga_query(content, '障害');
 ----
-90000
+90000	90000.0
 
 query I con1
 SELECT count(*) FROM many WHERE ducknga_query(content, '12345');

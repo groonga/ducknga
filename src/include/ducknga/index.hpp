@@ -56,8 +56,9 @@ public:
 
 	DuckngaIndexStats GetStats() const;
 	//! Sets the row IDs that match query in ascending order. query is in
-	//! Groonga's query syntax.
-	void Search(const string &query, vector<row_t> &row_ids) const;
+	//! Groonga's query syntax. If scores isn't nullptr, the score of each
+	//! row is set to it in the same order.
+	void Search(const string &query, vector<row_t> &row_ids, vector<double> *scores) const;
 	const DuckngaTextOptions &GetOptions() const {
 		return options;
 	}

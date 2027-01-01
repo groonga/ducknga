@@ -27,6 +27,7 @@
 #include "duckdb/common/storage_compatibility.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/common/vector/vector_iterator.hpp"
+#include "duckdb/function/table/table_scan.hpp"
 #include "duckdb/function/table_function.hpp"
 #include "duckdb/main/attached_database.hpp"
 #include "duckdb/main/config.hpp"
@@ -53,14 +54,23 @@
 #include "duckdb/transaction/local_storage.hpp"
 
 #include <algorithm>
-#include <iterator>
 
 namespace duckdb {
 
 namespace {
 
 constexpr const char *SCAN_FUNCTION_NAME = "ducknga_scan";
+constexpr const char *SCORE_FUNCTION_NAME = "ducknga_score";
 constexpr const char *SNIPPET_HTML_FUNCTION_NAME = "ducknga_snippet_html";
+//! The ID of the virtual column for ducknga_score(). The column is
+//! added to a table scan with ducknga_query() or ducknga_match().
+//!
+//! A virtual column ID is a number from VIRTUAL_COLUMN_START (2^63).
+//! There is no registry of them. So "grn" in ASCII is used as the
+//! offset to avoid conflicts with virtual columns of others.
+constexpr column_t SCORE_COLUMN_OFFSET =
+    (static_cast<column_t>('g') << 16U) | (static_cast<column_t>('r') << 8U) | static_cast<column_t>('n');
+constexpr column_t SCORE_COLUMN_ID = (static_cast<column_t>(1) << 63U) + SCORE_COLUMN_OFFSET;
 
 //! A scan of a table with ducknga_query()/ducknga_match() by a DUCKNGA
 //! index. The index searches the committed rows. The rows in the
@@ -109,27 +119,30 @@ public:
 	//! Row IDs must not be moved by vacuum until the scan finishes.
 	unique_ptr<StorageLockKey> vacuum_lock;
 	DuckngaScanMode mode = DuckngaScanMode::FETCH;
-	//! The matched committed row IDs in ascending order.
+	//! The matched committed row IDs in ascending order and their scores.
 	vector<row_t> row_ids;
+	vector<double> scores;
 	//! The next range of row_ids to fetch.
 	atomic<idx_t> next_fetch_range {0};
 	idx_t n_fetch_ranges = 0;
 
 	//! The output columns as positions in the column IDs.
 	vector<idx_t> output_columns;
+	bool needs_score = false;
 
-	//! The columns read from the committed rows: the output columns and
-	//! the row ID.
+	//! The columns read from the committed rows: the output columns
+	//! except the score, and the row ID.
 	vector<StorageIndex> committed_column_ids;
 	vector<LogicalType> committed_types;
 	//! The position of the row ID column in committed_column_ids.
 	idx_t committed_row_id_column = 0;
 	//! The position of each output column in committed_column_ids.
+	//! INVALID_INDEX is the score.
 	vector<idx_t> committed_output_columns;
 	ParallelTableScanState committed_parallel_state;
 
 	//! The columns read to search each chunk of the local rows: the
-	//! output columns and the text column.
+	//! output columns except the score, and the text column.
 	vector<StorageIndex> search_column_ids;
 	vector<LogicalType> search_types;
 	idx_t search_text_column = 0;
@@ -163,6 +176,7 @@ public:
 	DataChunk search_chunk;
 	//! Created when it's needed because it creates a Groonga database.
 	unique_ptr<GroongaChunkMatcher> matcher;
+	vector<double> scores;
 };
 
 shared_ptr<IndexEntry> FindIndex(ClientContext &context, DuckTableEntry &table, const Identifier &index_name) {
@@ -211,24 +225,42 @@ LogicalType GetColumnType(DuckTableEntry &table, const ColumnIndex &column_index
 //! rows that are deleted but may be still visible to other transactions
 //! and the rows that are added during a checkpoint. Invisible rows are
 //! removed when they are read from the table.
-void SearchIndex(const IndexReadHandle<DuckngaIndex> &index, const string &query, vector<row_t> &row_ids) {
-	index->Search(query, row_ids);
+void SearchIndex(const IndexReadHandle<DuckngaIndex> &index, const string &query, vector<row_t> &row_ids,
+                 vector<double> *scores) {
+	index->Search(query, row_ids, scores);
 	for (auto type : {IndexDeltaType::DELETED_ROWS_IN_USE, IndexDeltaType::ADDED_DATA_DURING_CHECKPOINT}) {
 		auto delta = index.FindDelta(type);
 		if (!delta) {
 			continue;
 		}
 		vector<row_t> delta_row_ids;
-		delta->Search(query, delta_row_ids);
+		vector<double> delta_scores;
+		delta->Search(query, delta_row_ids, scores ? &delta_scores : nullptr);
 		if (delta_row_ids.empty()) {
 			continue;
 		}
 		// Merge sorted row IDs. A row may be in both of them.
 		vector<row_t> merged_row_ids;
+		vector<double> merged_scores;
 		merged_row_ids.reserve(row_ids.size() + delta_row_ids.size());
-		std::set_union(row_ids.begin(), row_ids.end(), delta_row_ids.begin(), delta_row_ids.end(),
-		               std::back_inserter(merged_row_ids));
+		idx_t i = 0;
+		idx_t j = 0;
+		while (i < row_ids.size() || j < delta_row_ids.size()) {
+			auto from_main = j == delta_row_ids.size() || (i < row_ids.size() && row_ids[i] <= delta_row_ids[j]);
+			if (from_main && j < delta_row_ids.size() && delta_row_ids[j] == row_ids[i]) {
+				j++;
+			}
+			auto &k = from_main ? i : j;
+			merged_row_ids.push_back(from_main ? row_ids[k] : delta_row_ids[k]);
+			if (scores) {
+				merged_scores.push_back(from_main ? (*scores)[k] : delta_scores[k]);
+			}
+			k++;
+		}
 		row_ids = std::move(merged_row_ids);
+		if (scores) {
+			*scores = std::move(merged_scores);
+		}
 	}
 }
 
@@ -247,6 +279,13 @@ unique_ptr<GlobalTableFunctionState> DuckngaScanInitGlobal(ClientContext &contex
 			state->output_columns.push_back(id);
 		}
 	}
+	auto is_score = [&](idx_t position) {
+		return input.column_indexes[position].GetPrimaryIndex() == SCORE_COLUMN_ID;
+	};
+	for (auto position : state->output_columns) {
+		state->needs_score = state->needs_score || is_score(position);
+	}
+
 	// The columns to search each chunk.
 	auto add_search_column = [&](idx_t position) {
 		auto &column_index = input.column_indexes[position];
@@ -256,6 +295,10 @@ unique_ptr<GlobalTableFunctionState> DuckngaScanInitGlobal(ClientContext &contex
 	};
 	bool text_is_output = false;
 	for (auto position : state->output_columns) {
+		if (is_score(position)) {
+			state->search_output_columns.push_back(DConstants::INVALID_INDEX);
+			continue;
+		}
 		auto search_position = add_search_column(position);
 		state->search_output_columns.push_back(search_position);
 		if (position == bind_data.text_column) {
@@ -276,9 +319,14 @@ unique_ptr<GlobalTableFunctionState> DuckngaScanInitGlobal(ClientContext &contex
 	if (!entry) {
 		throw CatalogException("ducknga: DUCKNGA index isn't found: <%s>", bind_data.index_name.GetIdentifierName());
 	}
-	SearchIndex(entry->GetReadHandle<DuckngaIndex>(), bind_data.query, state->row_ids);
+	SearchIndex(entry->GetReadHandle<DuckngaIndex>(), bind_data.query, state->row_ids,
+	            state->needs_score ? &state->scores : nullptr);
 
 	for (auto position : state->output_columns) {
+		if (is_score(position)) {
+			state->committed_output_columns.push_back(DConstants::INVALID_INDEX);
+			continue;
+		}
 		auto &column_index = input.column_indexes[position];
 		state->committed_column_ids.push_back(table.GetStorageIndex(column_index));
 		state->committed_types.push_back(GetColumnType(table, column_index));
@@ -390,12 +438,20 @@ unique_ptr<LocalTableFunctionState> DuckngaScanInitLocal(ExecutionContext &conte
 }
 
 //! Sets the output from chunk. columns are the positions of the output
-//! columns in chunk.
-void SetOutput(DataChunk &chunk, const vector<idx_t> &columns, DataChunk &output) {
+//! columns in chunk. INVALID_INDEX is the score.
+void SetOutput(DataChunk &chunk, const vector<idx_t> &columns, const vector<double> &scores, DataChunk &output) {
+	auto count = chunk.size();
 	for (idx_t i = 0; i < columns.size(); i++) {
-		output.data[i].Reference(chunk.data[columns[i]]);
+		if (columns[i] == DConstants::INVALID_INDEX) {
+			auto writer = FlatVector::Writer<double>(output.data[i], count);
+			for (idx_t j = 0; j < count; j++) {
+				writer.WriteValue(scores[j]);
+			}
+		} else {
+			output.data[i].Reference(chunk.data[columns[i]]);
+		}
 	}
-	output.CheckCardinality(chunk.size());
+	output.CheckCardinality(count);
 }
 
 //! Searches chunk and keeps only the matched rows in it. Returns false
@@ -406,7 +462,8 @@ bool SearchChunk(const DuckngaScanBindData &bind_data, const DuckngaScanGlobalSt
 		local_state.matcher = make_uniq<GroongaChunkMatcher>(SCAN_FUNCTION_NAME, bind_data.query, bind_data.options);
 	}
 	SelectionVector selection(STANDARD_VECTOR_SIZE);
-	auto n_selected = local_state.matcher->Match(chunk.data[state.search_text_column], chunk.size(), selection);
+	auto *scores = state.needs_score ? &local_state.scores : nullptr;
+	auto n_selected = local_state.matcher->Match(chunk.data[state.search_text_column], chunk.size(), selection, scores);
 	if (n_selected == 0) {
 		return false;
 	}
@@ -434,7 +491,17 @@ bool ScanCommitted(ClientContext &context, const DuckngaScanBindData &bind_data,
 			if (chunk.size() == 0) {
 				continue;
 			}
-			SetOutput(chunk, state.committed_output_columns, output);
+			local_state.scores.clear();
+			if (state.needs_score) {
+				auto i = start;
+				for (auto entry : chunk.data[state.committed_row_id_column].Values<row_t>()) {
+					while (state.row_ids[i] != entry.GetValue()) {
+						i++;
+					}
+					local_state.scores.push_back(state.scores[i]);
+				}
+			}
+			SetOutput(chunk, state.committed_output_columns, local_state.scores, output);
 			return true;
 		}
 		return false;
@@ -458,6 +525,7 @@ bool ScanCommitted(ClientContext &context, const DuckngaScanBindData &bind_data,
 				local_state.filter_offset = NumericCast<idx_t>(
 				    std::lower_bound(row_ids.begin(), row_ids.end(), first_row_id) - row_ids.begin());
 			}
+			local_state.scores.clear();
 			idx_t n_selected = 0;
 			auto &offset = local_state.filter_offset;
 			for (auto entry : row_id_values) {
@@ -467,6 +535,9 @@ bool ScanCommitted(ClientContext &context, const DuckngaScanBindData &bind_data,
 				}
 				if (offset < row_ids.size() && row_ids[offset] == row_id) {
 					selection.set_index(n_selected++, entry.GetIndex());
+					if (state.needs_score) {
+						local_state.scores.push_back(state.scores[offset]);
+					}
 					offset++;
 				}
 			}
@@ -474,7 +545,7 @@ bool ScanCommitted(ClientContext &context, const DuckngaScanBindData &bind_data,
 				continue;
 			}
 			chunk.Slice(selection, n_selected);
-			SetOutput(chunk, state.committed_output_columns, output);
+			SetOutput(chunk, state.committed_output_columns, local_state.scores, output);
 			return true;
 		}
 	}
@@ -498,7 +569,7 @@ bool ScanLocal(ClientContext &context, const DuckngaScanBindData &bind_data, con
 		if (!SearchChunk(bind_data, state, local_state, chunk)) {
 			continue;
 		}
-		SetOutput(chunk, state.search_output_columns, output);
+		SetOutput(chunk, state.search_output_columns, local_state.scores, output);
 		return true;
 	}
 }
@@ -563,6 +634,7 @@ bool DuckngaScanSupportsPushdownType(const FunctionData &bind_data, idx_t column
 virtual_column_map_t CreateVirtualColumns() {
 	virtual_column_map_t result;
 	result.insert(make_pair(COLUMN_IDENTIFIER_ROW_ID, TableColumn("rowid", LogicalType::ROW_TYPE)));
+	result.insert(make_pair(SCORE_COLUMN_ID, TableColumn(SCORE_FUNCTION_NAME, LogicalType::DOUBLE)));
 	return result;
 }
 
@@ -743,6 +815,15 @@ void RewriteToScan(LogicalGet &get, DuckTableEntry &table, Identifier index_name
 	get.virtual_columns = CreateVirtualColumns();
 }
 
+bool HasScoreColumn(const LogicalGet &get) {
+	for (auto &column_index : get.GetColumnIds()) {
+		if (column_index.GetPrimaryIndex() == SCORE_COLUMN_ID) {
+			return true;
+		}
+	}
+	return false;
+}
+
 //! Collects the column bindings that are referenced in plan.
 void CollectReferencedBindings(const Expression &expression, column_binding_set_t &bindings) {
 	if (expression.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
@@ -796,7 +877,12 @@ bool TryRewrite(ClientContext &context, LogicalGet &get, const column_binding_se
 	if (get.function.GetName().GetIdentifierName() != "seq_scan") {
 		return false;
 	}
+	auto needs_score = HasScoreColumn(get);
 	if (!get.table_filters.HasFilters() || get.table_filters.HasMultiColumnFilters()) {
+		if (needs_score) {
+			throw InvalidInputException("%s(): %s() or %s() must be in AND conditions of WHERE", SCORE_FUNCTION_NAME,
+			                            DUCKNGA_QUERY_FUNCTION_NAME, DUCKNGA_MATCH_FUNCTION_NAME);
+		}
 		return false;
 	}
 	auto table = get.GetTable();
@@ -837,6 +923,10 @@ bool TryRewrite(ClientContext &context, LogicalGet &get, const column_binding_se
 		RemoveUnusedTextColumn(get, filter_index, referenced);
 		return true;
 	}
+	if (needs_score) {
+		throw InvalidInputException("%s(): DUCKNGA index for %s() or %s() is needed", SCORE_FUNCTION_NAME,
+		                            DUCKNGA_QUERY_FUNCTION_NAME, DUCKNGA_MATCH_FUNCTION_NAME);
+	}
 	return false;
 }
 
@@ -871,6 +961,9 @@ struct PreOptimizeState {
 	ClientContext &context;
 	//! The columns of table scans by their bindings.
 	column_binding_map_t<ScanColumn> scan_columns;
+	//! The table scans that have search functions.
+	vector<reference<LogicalGet>> searched_gets;
+	bool has_score = false;
 };
 
 void CollectScanColumns(PreOptimizeState &state, LogicalOperator &op) {
@@ -907,8 +1000,13 @@ void ApplyIndexOptions(PreOptimizeState &state, Expression &expression) {
 		return;
 	}
 	auto &function = expression.Cast<BoundFunctionExpression>();
-	if (!IsSearchFunction(function) &&
-	    function.Function().GetName().GetIdentifierName() != SNIPPET_HTML_FUNCTION_NAME) {
+	auto &name = function.Function().GetName().GetIdentifierName();
+	if (name == SCORE_FUNCTION_NAME) {
+		state.has_score = true;
+		return;
+	}
+	auto is_search = IsSearchFunction(function);
+	if (!is_search && name != SNIPPET_HTML_FUNCTION_NAME) {
 		return;
 	}
 	auto &arguments = function.GetChildren();
@@ -924,11 +1022,20 @@ void ApplyIndexOptions(PreOptimizeState &state, Expression &expression) {
 	if (it == state.scan_columns.end()) {
 		return;
 	}
+	auto &scan_column = it->second;
+	if (is_search) {
+		auto &gets = state.searched_gets;
+		auto found = std::find_if(gets.begin(), gets.end(), [&](const reference<LogicalGet> &get) {
+			return &get.get() == &scan_column.get.get();
+		});
+		if (found == gets.end()) {
+			gets.push_back(scan_column.get);
+		}
+	}
 	auto &bind_info = function.BindInfoMutable()->Cast<DuckngaQueryBindData>();
 	if (bind_info.options_are_specified) {
 		return;
 	}
-	auto &scan_column = it->second;
 	auto entry = FindColumnIndex(state.context, scan_column.table.get(), scan_column.column);
 	if (!entry) {
 		return;
@@ -945,16 +1052,115 @@ void ApplyIndexOptionsRecursive(PreOptimizeState &state, LogicalOperator &op) {
 	    op, [&](unique_ptr<Expression> *child) { ApplyIndexOptions(state, **child); });
 }
 
+unique_ptr<BaseStatistics> ScoreAwareStatistics(ClientContext &context, TableFunctionGetStatisticsInput &input) {
+	if (input.column_index.GetPrimaryIndex() == SCORE_COLUMN_ID) {
+		return nullptr;
+	}
+	static const auto original = TableScanFunction::GetFunction().statistics_extended;
+	return original(context, input);
+}
+
+bool ScoreAwareSupportsPushdownType(const FunctionData &bind_data, idx_t column_index) {
+	if (column_index == SCORE_COLUMN_ID) {
+		return false;
+	}
+	static const auto original = TableScanFunction::GetFunction().supports_pushdown_type;
+	return !original || original(bind_data, column_index);
+}
+
+void ReplaceScore(unique_ptr<Expression> &expression, const ColumnBinding &binding) {
+	if (expression->GetExpressionClass() == ExpressionClass::BOUND_FUNCTION &&
+	    expression->Cast<BoundFunctionExpression>().Function().GetName().GetIdentifierName() == SCORE_FUNCTION_NAME) {
+		auto alias = expression->GetAlias();
+		expression = make_uniq<BoundColumnRefExpression>(LogicalType::DOUBLE, binding);
+		expression->SetAlias(alias);
+		return;
+	}
+	ExpressionIterator::EnumerateChildren(*expression,
+	                                      [&](unique_ptr<Expression> &child) { ReplaceScore(child, binding); });
+}
+
+bool HasScoreFunction(const Expression &expression) {
+	if (expression.GetExpressionClass() == ExpressionClass::BOUND_FUNCTION &&
+	    expression.Cast<BoundFunctionExpression>().Function().GetName().GetIdentifierName() == SCORE_FUNCTION_NAME) {
+		return true;
+	}
+	bool found = false;
+	ExpressionIterator::EnumerateChildren(expression,
+	                                      [&](const Expression &child) { found = found || HasScoreFunction(child); });
+	return found;
+}
+
+void ReplaceScoreRecursive(LogicalOperator &op, const ColumnBinding &binding) {
+	for (auto &child : op.children) {
+		ReplaceScoreRecursive(*child, binding);
+	}
+	bool has_score = false;
+	LogicalOperatorVisitor::EnumerateExpressions(
+	    op, [&](unique_ptr<Expression> *child) { has_score = has_score || HasScoreFunction(**child); });
+	if (!has_score) {
+		return;
+	}
+	// The score column can be used only where the columns of the table
+	// scan can be used. For example, it can't be used outside aggregate
+	// functions with GROUP BY.
+	bool reachable = false;
+	for (auto &child : op.children) {
+		for (auto &child_binding : child->GetColumnBindings()) {
+			reachable = reachable || child_binding == binding;
+		}
+	}
+	if (!reachable) {
+		throw InvalidInputException("%s() can be used only where the columns of the table can be used",
+		                            SCORE_FUNCTION_NAME);
+	}
+	LogicalOperatorVisitor::EnumerateExpressions(op,
+	                                             [&](unique_ptr<Expression> *child) { ReplaceScore(*child, binding); });
+}
+
 void DuckngaPreOptimize(OptimizerExtensionInput &input, unique_ptr<LogicalOperator> &plan) {
 	PreOptimizeState state {input.context};
 	CollectScanColumns(state, *plan);
 	ApplyIndexOptionsRecursive(state, *plan);
+	if (!state.has_score) {
+		return;
+	}
+	if (state.searched_gets.empty()) {
+		throw InvalidInputException("%s(): %s() or %s() for a table column is needed", SCORE_FUNCTION_NAME,
+		                            DUCKNGA_QUERY_FUNCTION_NAME, DUCKNGA_MATCH_FUNCTION_NAME);
+	}
+	if (state.searched_gets.size() > 1) {
+		throw InvalidInputException("%s(): %s() and %s() for only one table can be used", SCORE_FUNCTION_NAME,
+		                            DUCKNGA_QUERY_FUNCTION_NAME, DUCKNGA_MATCH_FUNCTION_NAME);
+	}
+	auto &get = state.searched_gets[0].get();
+	get.virtual_columns[SCORE_COLUMN_ID] = TableColumn(SCORE_FUNCTION_NAME, LogicalType::DOUBLE);
+	auto position = get.AddColumnId(SCORE_COLUMN_ID);
+	// The score column is unknown to seq_scan. It's replaced with
+	// ducknga_scan after DuckDB's optimizers.
+	get.function.statistics_extended = ScoreAwareStatistics;
+	get.function.supports_pushdown_type = ScoreAwareSupportsPushdownType;
+	get.function.late_materialization = false;
+	ReplaceScoreRecursive(*plan, ColumnBinding(get.table_index, position));
+}
+
+//===--------------------------------------------------------------------===//
+// ducknga_score()
+//===--------------------------------------------------------------------===//
+
+void DuckngaScoreFunction(DataChunk &args, ExpressionState &state, Vector &result) {
+	throw InvalidInputException("%s(): %s() or %s() for a table column is needed", SCORE_FUNCTION_NAME,
+	                            DUCKNGA_QUERY_FUNCTION_NAME, DUCKNGA_MATCH_FUNCTION_NAME);
 }
 
 } // namespace
 
 void RegisterDuckngaIndexScan(ExtensionLoader &loader) {
+	D_ASSERT(IsVirtualColumn(SCORE_COLUMN_ID) && SCORE_COLUMN_ID >= VIRTUAL_COLUMN_START);
 	loader.RegisterFunction(GetDuckngaScanFunction());
+	loader.RegisterFunction(ScalarFunction(SCORE_FUNCTION_NAME, {}, LogicalType::DOUBLE, DuckngaScoreFunction, nullptr,
+	                                       nullptr, nullptr, LogicalType(LogicalTypeId::INVALID),
+	                                       FunctionStability::CONSISTENT));
 	OptimizerExtension optimizer;
 	optimizer.pre_optimize_function = DuckngaPreOptimize;
 	optimizer.optimize_function = DuckngaOptimize;

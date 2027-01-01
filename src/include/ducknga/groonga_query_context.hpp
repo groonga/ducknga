@@ -139,6 +139,9 @@ public:
 	grn_obj *Expression() const {
 		return expr.get();
 	}
+	const char *FunctionName() const {
+		return function_name;
+	}
 
 private:
 	void SetModule(grn_obj *target, grn_info_type type, const char *module);
@@ -155,6 +158,26 @@ private:
 	grn::UniqueObj expr;
 };
 
+//! Reads the scores of the records in a search result.
+class GroongaScoreReader {
+public:
+	//! tag is the prefix of error messages.
+	GroongaScoreReader(grn_ctx *ctx, grn_obj *result_set, const string &tag);
+	~GroongaScoreReader();
+	GroongaScoreReader(const GroongaScoreReader &) = delete;
+	GroongaScoreReader &operator=(const GroongaScoreReader &) = delete;
+
+	double Read(grn_id result_id);
+	grn_obj *Accessor() const {
+		return accessor.get();
+	}
+
+private:
+	grn_ctx *ctx;
+	grn::UniqueObj accessor;
+	grn_obj value;
+};
+
 //! Matches the texts in a chunk with a query: they are indexed into a
 //! temporary index and searched. A blank query matches nothing.
 class GroongaChunkMatcher {
@@ -162,7 +185,9 @@ public:
 	GroongaChunkMatcher(const char *function_name, const string &query, const DuckngaTextOptions &options);
 
 	//! Sets the matched rows to selection and returns the number of them.
-	idx_t Match(const Vector &texts, idx_t count, SelectionVector &selection);
+	//! If scores isn't nullptr, the score of each matched row is set to
+	//! it in the same order.
+	idx_t Match(const Vector &texts, idx_t count, SelectionVector &selection, vector<double> *scores);
 	//! Writes whether each text matches to result. A NULL text is NULL.
 	void MatchBoolean(const Vector &texts, idx_t count, Vector &result);
 
