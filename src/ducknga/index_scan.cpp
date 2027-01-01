@@ -743,9 +743,56 @@ void RewriteToScan(LogicalGet &get, DuckTableEntry &table, Identifier index_name
 	get.virtual_columns = CreateVirtualColumns();
 }
 
+//! Collects the column bindings that are referenced in plan.
+void CollectReferencedBindings(const Expression &expression, column_binding_set_t &bindings) {
+	if (expression.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
+		bindings.insert(expression.Cast<BoundColumnRefExpression>().Binding());
+	}
+	ExpressionIterator::EnumerateChildren(expression,
+	                                      [&](const Expression &child) { CollectReferencedBindings(child, bindings); });
+}
+
+void CollectReferencedBindings(LogicalOperator &op, column_binding_set_t &bindings) {
+	for (auto &child : op.children) {
+		CollectReferencedBindings(*child, bindings);
+	}
+	LogicalOperatorVisitor::EnumerateExpressions(
+	    op, [&](unique_ptr<Expression> *expression) { CollectReferencedBindings(**expression, bindings); });
+}
+
+//! The text column is read only for the search condition when nothing
+//! references it. For example, SELECT count(*) ... WHERE
+//! ducknga_query(content, '...') keeps content as the output of the
+//! scan. The scan doesn't output it then, so the texts of the committed
+//! rows aren't read. The row ID is the output if nothing else is.
+void RemoveUnusedTextColumn(LogicalGet &get, ProjectionIndex text_index, const column_binding_set_t &referenced) {
+	if (referenced.count(ColumnBinding(get.table_index, text_index)) > 0 ||
+	    get.table_filters.TryGetFilterByColumnIndex(text_index)) {
+		return;
+	}
+	vector<ProjectionIndex> projection_ids;
+	if (get.projection_ids.empty()) {
+		for (idx_t i = 0; i < get.GetColumnIds().size(); i++) {
+			if (i != text_index.GetIndex()) {
+				projection_ids.emplace_back(i);
+			}
+		}
+	} else {
+		for (auto &projection_id : get.projection_ids) {
+			if (projection_id != text_index) {
+				projection_ids.push_back(projection_id);
+			}
+		}
+	}
+	if (projection_ids.empty()) {
+		projection_ids.push_back(get.AddColumnId(COLUMN_IDENTIFIER_ROW_ID));
+	}
+	get.projection_ids = std::move(projection_ids);
+}
+
 //! Rewrites a table scan with ducknga_query()/ducknga_match() to a
 //! DUCKNGA index scan.
-bool TryRewrite(ClientContext &context, LogicalGet &get) {
+bool TryRewrite(ClientContext &context, LogicalGet &get, const column_binding_set_t &referenced) {
 	if (get.function.GetName().GetIdentifierName() != "seq_scan") {
 		return false;
 	}
@@ -787,22 +834,26 @@ bool TryRewrite(ClientContext &context, LogicalGet &get) {
 			get.table_filters.RemoveFilterByColumnIndex(filter_index);
 		}
 		RewriteToScan(get, duck_table, index->GetIndexName(), std::move(query), std::move(options), filter_index);
+		RemoveUnusedTextColumn(get, filter_index, referenced);
 		return true;
 	}
 	return false;
 }
 
-void DuckngaOptimizeRecursive(ClientContext &context, unique_ptr<LogicalOperator> &plan) {
+void DuckngaOptimizeRecursive(ClientContext &context, unique_ptr<LogicalOperator> &plan,
+                              const column_binding_set_t &referenced) {
 	for (auto &child : plan->children) {
-		DuckngaOptimizeRecursive(context, child);
+		DuckngaOptimizeRecursive(context, child, referenced);
 	}
 	if (plan->type == LogicalOperatorType::LOGICAL_GET) {
-		TryRewrite(context, plan->Cast<LogicalGet>());
+		TryRewrite(context, plan->Cast<LogicalGet>(), referenced);
 	}
 }
 
 void DuckngaOptimize(OptimizerExtensionInput &input, unique_ptr<LogicalOperator> &plan) {
-	DuckngaOptimizeRecursive(input.context, plan);
+	column_binding_set_t referenced;
+	CollectReferencedBindings(*plan, referenced);
+	DuckngaOptimizeRecursive(input.context, plan, referenced);
 }
 
 //===--------------------------------------------------------------------===//
