@@ -117,7 +117,7 @@ private:
 };
 
 unique_ptr<FunctionData> DuckngaSnippetHTMLBind(BindScalarFunctionInput &input) {
-	return DuckngaBindConstantQuery(input, 1, FUNCTION_NAME);
+	return DuckngaBindQuery(input, 1, FUNCTION_NAME);
 }
 
 unique_ptr<FunctionLocalState>

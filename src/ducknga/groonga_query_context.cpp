@@ -26,8 +26,6 @@ namespace duckdb {
 
 namespace {
 
-constexpr const char *DEFAULT_TOKENIZER = "TokenNgram";
-
 // Groonga's flags are signed int macros.
 // NOLINTBEGIN(bugprone-signed-bitwise,hicpp-signed-bitwise)
 constexpr grn_table_flags TABLE_FLAGS = GRN_OBJ_TABLE_NO_KEY;
@@ -44,22 +42,34 @@ GroongaContext OpenGroongaContext(const char *function_name) {
 	return ctx;
 }
 
+//! Returns the string option or an empty string if it's NULL.
+string BindStringOption(BindScalarFunctionInput &input, const char *name, const char *function_name) {
+	auto value = input.TryGetConstant(Identifier(name));
+	if (!value) {
+		throw BinderException("%s: %s must be a constant", function_name, name);
+	}
+	if (value->IsNull()) {
+		return string();
+	}
+	return StringValue::Get(*value);
+}
+
 } // namespace
 
-DuckngaQueryBindData::DuckngaQueryBindData(bool query_is_null_p, string query_p)
-    : query_is_null(query_is_null_p), query(std::move(query_p)) {
+DuckngaQueryBindData::DuckngaQueryBindData(bool query_is_null_p, string query_p, DuckngaTextOptions options_p)
+    : query_is_null(query_is_null_p), query(std::move(query_p)), options(std::move(options_p)) {
 }
 
 unique_ptr<FunctionData> DuckngaQueryBindData::Copy() const {
-	return make_uniq<DuckngaQueryBindData>(query_is_null, query);
+	return make_uniq<DuckngaQueryBindData>(query_is_null, query, options);
 }
 
 bool DuckngaQueryBindData::Equals(const FunctionData &other_p) const {
 	auto &other = other_p.Cast<DuckngaQueryBindData>();
-	return query_is_null == other.query_is_null && query == other.query;
+	return query_is_null == other.query_is_null && query == other.query && options == other.options;
 }
 
-unique_ptr<FunctionData> DuckngaBindConstantQuery(BindScalarFunctionInput &input, idx_t index,
+unique_ptr<DuckngaQueryBindData> DuckngaBindQuery(BindScalarFunctionInput &input, idx_t index,
                                                   const char *function_name, bool keyword) {
 	// A prepared statement parameter is bound again with its value.
 	if (input.GetArguments()[index]->HasParameter()) {
@@ -69,14 +79,22 @@ unique_ptr<FunctionData> DuckngaBindConstantQuery(BindScalarFunctionInput &input
 	if (!query) {
 		throw BinderException("%s: query must be a constant", function_name);
 	}
+	DuckngaTextOptions options;
+	for (auto &argument_name : input.GetBoundFunction().GetNamedArguments()) {
+		if (argument_name == Identifier(DUCKNGA_TOKENIZER_OPTION)) {
+			options.tokenizer = BindStringOption(input, DUCKNGA_TOKENIZER_OPTION, function_name);
+		} else if (argument_name == Identifier(DUCKNGA_NORMALIZER_OPTION)) {
+			options.normalizer = BindStringOption(input, DUCKNGA_NORMALIZER_OPTION, function_name);
+		}
+	}
 	if (query->IsNull()) {
-		return make_uniq<DuckngaQueryBindData>(true, string());
+		return make_uniq<DuckngaQueryBindData>(true, string(), std::move(options));
 	}
 	auto query_string = StringValue::Get(*query);
 	if (keyword) {
 		query_string = DuckngaKeywordToQuery(query_string);
 	}
-	return make_uniq<DuckngaQueryBindData>(false, std::move(query_string));
+	return make_uniq<DuckngaQueryBindData>(false, std::move(query_string), std::move(options));
 }
 
 string DuckngaKeywordToQuery(const string &keyword) {
@@ -112,7 +130,7 @@ bool DuckngaIsBlankQuery(const string &query) {
 	return true;
 }
 
-GroongaQueryContext::GroongaQueryContext(const char *function_name_p)
+GroongaQueryContext::GroongaQueryContext(const char *function_name_p, const DuckngaTextOptions &options)
     : function_name(function_name_p), ctx_owner(OpenGroongaContext(function_name_p)), ctx(ctx_owner.get()),
       db(ctx, nullptr), expr(ctx, nullptr) {
 	ctx->encoding = GRN_ENC_UTF8;
@@ -122,8 +140,8 @@ GroongaQueryContext::GroongaQueryContext(const char *function_name_p)
 	CheckError("create table");
 	lexicon = grn_table_create(ctx, nullptr, 0, nullptr, LEXICON_FLAGS, grn_ctx_at(ctx, GRN_DB_SHORT_TEXT), nullptr);
 	CheckError("create lexicon");
-	SetModule(lexicon, GRN_INFO_DEFAULT_TOKENIZER, DEFAULT_TOKENIZER);
-	SetModule(lexicon, GRN_INFO_NORMALIZER, DUCKNGA_DEFAULT_NORMALIZER);
+	SetModule(lexicon, GRN_INFO_DEFAULT_TOKENIZER, options.GetTokenizer());
+	SetModule(lexicon, GRN_INFO_NORMALIZER, options.GetNormalizer());
 	index = grn_column_create(ctx, lexicon, "index", 5, nullptr, INDEX_FLAGS, table);
 	CheckError("create index");
 }

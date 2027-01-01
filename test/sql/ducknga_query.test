@@ -174,3 +174,44 @@ EXECUTE match('タイムアウト');
 ----
 2
 3
+
+# Options: the tokenizer and the normalizer of the temporary index.
+query III
+SELECT ducknga_query('groonga', 'roon'),
+       ducknga_query('groonga', 'roon', tokenizer := 'TokenBigramSplitSymbolAlpha'),
+       ducknga_match('groonga', 'roon', tokenizer := 'TokenBigramSplitSymbolAlpha');
+----
+false	true	true
+
+query III
+SELECT ducknga_query('ｶﾀｶﾅ', 'カタカナ'),
+       ducknga_query('ｶﾀｶﾅ', 'カタカナ', normalizer := 'NormalizerAuto'),
+       ducknga_query('ABC', 'abc', normalizer := 'NormalizerNFKC("unify_kana", true)');
+----
+true	true	true
+
+# NULL means the default.
+query I
+SELECT ducknga_query('groonga', 'roon', tokenizer := NULL);
+----
+false
+
+query I
+SELECT id FROM logs WHERE ducknga_query(content, 'occur', tokenizer := 'TokenBigramSplitSymbolAlpha') ORDER BY id;
+----
+4
+
+statement error
+SELECT ducknga_query('a', 'a', tokenizer := 'TokenUnknown');
+----
+<REGEX>:.*TokenUnknown.*
+
+statement error
+SELECT ducknga_query(content, 'a', tokenizer := content) FROM logs;
+----
+<REGEX>:Binder Error: ducknga_query: tokenizer must be a constant.*
+
+statement error
+SELECT ducknga_query('a', 'a', unknown := 'x');
+----
+<REGEX>:.*unknown.*

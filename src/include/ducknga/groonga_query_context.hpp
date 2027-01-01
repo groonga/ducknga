@@ -27,11 +27,36 @@
 
 namespace duckdb {
 
+constexpr const char *DUCKNGA_DEFAULT_TOKENIZER = "TokenNgram";
 constexpr const char *DUCKNGA_DEFAULT_NORMALIZER = "NormalizerNFKC(\"version\", \"17.0.0\")";
+//! The names of the options. They will be the same as the options of
+//! CREATE INDEX ... USING DUCKNGA WITH (...).
+constexpr const char *DUCKNGA_TOKENIZER_OPTION = "tokenizer";
+constexpr const char *DUCKNGA_NORMALIZER_OPTION = "normalizer";
+
+//! How texts are tokenized and normalized. An empty value means the
+//! default.
+struct DuckngaTextOptions {
+	string tokenizer;
+	string normalizer;
+
+	const char *GetTokenizer() const {
+		return tokenizer.empty() ? DUCKNGA_DEFAULT_TOKENIZER : tokenizer.c_str();
+	}
+	const char *GetNormalizer() const {
+		return normalizer.empty() ? DUCKNGA_DEFAULT_NORMALIZER : normalizer.c_str();
+	}
+	bool operator==(const DuckngaTextOptions &other) const {
+		return tokenizer == other.tokenizer && normalizer == other.normalizer;
+	}
+	bool operator!=(const DuckngaTextOptions &other) const {
+		return !(*this == other);
+	}
+};
 
 //! The bind data of a function that takes a query as a constant.
 struct DuckngaQueryBindData : public FunctionData {
-	DuckngaQueryBindData(bool query_is_null_p, string query_p);
+	DuckngaQueryBindData(bool query_is_null_p, string query_p, DuckngaTextOptions options_p);
 
 	unique_ptr<FunctionData> Copy() const override;
 	bool Equals(const FunctionData &other_p) const override;
@@ -40,13 +65,15 @@ struct DuckngaQueryBindData : public FunctionData {
 	//! A query in Groonga's query syntax. A keyword is converted to a
 	//! query.
 	string query;
+	DuckngaTextOptions options;
 };
 
-//! Binds the query argument at index. The query must be a constant. A
+//! Binds the query argument at index and the tokenizer and normalizer
+//! options if the function has them. They must be constants. A
 //! prepared statement parameter is bound again with its value. If
 //! keyword is true, the argument is a keyword and it's converted to a
 //! query.
-unique_ptr<FunctionData> DuckngaBindConstantQuery(BindScalarFunctionInput &input, idx_t index,
+unique_ptr<DuckngaQueryBindData> DuckngaBindQuery(BindScalarFunctionInput &input, idx_t index,
                                                   const char *function_name, bool keyword = false);
 
 //! Converts a keyword to a phrase query. Query syntax in keyword isn't
@@ -73,7 +100,7 @@ using GroongaContext = std::unique_ptr<grn_ctx, GroongaContextCloser>;
 //! thread has its own GroongaQueryContext.
 class GroongaQueryContext {
 public:
-	explicit GroongaQueryContext(const char *function_name);
+	explicit GroongaQueryContext(const char *function_name, const DuckngaTextOptions &options = DuckngaTextOptions());
 
 	//! Parses query in Groonga's query syntax.
 	void ParseQuery(const string &query);

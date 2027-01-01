@@ -36,11 +36,11 @@ namespace {
 //! thread and searched by the query. A blank query matches nothing.
 class DuckngaQueryLocalState : public FunctionLocalState {
 public:
-	DuckngaQueryLocalState(const char *function_name, const string &query)
-	    : blank_query(DuckngaIsBlankQuery(query)), query_context(function_name), ctx(query_context.Context()),
-	      text(ctx) {
+	DuckngaQueryLocalState(const char *function_name, const DuckngaQueryBindData &info)
+	    : blank_query(DuckngaIsBlankQuery(info.query)), query_context(function_name, info.options),
+	      ctx(query_context.Context()), text(ctx) {
 		if (!blank_query) {
-			query_context.ParseQuery(query);
+			query_context.ParseQuery(info.query);
 		}
 	}
 
@@ -107,11 +107,11 @@ private:
 };
 
 unique_ptr<FunctionData> DuckngaQueryBind(BindScalarFunctionInput &input) {
-	return DuckngaBindConstantQuery(input, 1, DUCKNGA_QUERY_FUNCTION_NAME);
+	return DuckngaBindQuery(input, 1, DUCKNGA_QUERY_FUNCTION_NAME);
 }
 
 unique_ptr<FunctionData> DuckngaMatchBind(BindScalarFunctionInput &input) {
-	return DuckngaBindConstantQuery(input, 1, DUCKNGA_MATCH_FUNCTION_NAME, true);
+	return DuckngaBindQuery(input, 1, DUCKNGA_MATCH_FUNCTION_NAME, true);
 }
 
 unique_ptr<FunctionLocalState> DuckngaQueryInitLocalState(ExpressionState &state, const BoundFunctionExpression &expr,
@@ -123,7 +123,7 @@ unique_ptr<FunctionLocalState> DuckngaQueryInitLocalState(ExpressionState &state
 	auto function_name = expr.Function().GetName().GetIdentifierName() == DUCKNGA_MATCH_FUNCTION_NAME
 	                         ? DUCKNGA_MATCH_FUNCTION_NAME
 	                         : DUCKNGA_QUERY_FUNCTION_NAME;
-	return make_uniq<DuckngaQueryLocalState>(function_name, info.query);
+	return make_uniq<DuckngaQueryLocalState>(function_name, info);
 }
 
 void DuckngaQueryFunction(DataChunk &args, ExpressionState &state, Vector &result) {
@@ -138,15 +138,28 @@ void DuckngaQueryFunction(DataChunk &args, ExpressionState &state, Vector &resul
 	local_state.Match(args.data[0], args.size(), result);
 }
 
+//! The options are keyword-only parameters with NULL defaults. NULL
+//! means the default. SPECIAL_HANDLING is needed not to return NULL
+//! for the NULL defaults. NULL text and query are handled by the
+//! function.
+ScalarFunction CreateFunction(const char *name, const char *query_name, bind_scalar_function_t bind) {
+	return ScalarFunction(Identifier(name),
+	                      {FunctionParameter(Identifier("text"), LogicalType::VARCHAR),
+	                       FunctionParameter(Identifier(query_name), LogicalType::VARCHAR),
+	                       FunctionParameter(Identifier(DUCKNGA_TOKENIZER_OPTION), LogicalType::VARCHAR,
+	                                         Value(LogicalType::VARCHAR), FunctionParameterKind::KEYWORD_ONLY),
+	                       FunctionParameter(Identifier(DUCKNGA_NORMALIZER_OPTION), LogicalType::VARCHAR,
+	                                         Value(LogicalType::VARCHAR), FunctionParameterKind::KEYWORD_ONLY)},
+	                      LogicalType::BOOLEAN, DuckngaQueryFunction, bind, nullptr, DuckngaQueryInitLocalState,
+	                      LogicalType(LogicalTypeId::INVALID), FunctionStability::CONSISTENT,
+	                      FunctionNullHandling::SPECIAL_HANDLING);
+}
+
 } // namespace
 
 void RegisterDuckngaQueryFunction(ExtensionLoader &loader) {
-	loader.RegisterFunction(ScalarFunction(DUCKNGA_QUERY_FUNCTION_NAME, {LogicalType::VARCHAR, LogicalType::VARCHAR},
-	                                       LogicalType::BOOLEAN, DuckngaQueryFunction, DuckngaQueryBind, nullptr,
-	                                       DuckngaQueryInitLocalState));
-	loader.RegisterFunction(ScalarFunction(DUCKNGA_MATCH_FUNCTION_NAME, {LogicalType::VARCHAR, LogicalType::VARCHAR},
-	                                       LogicalType::BOOLEAN, DuckngaQueryFunction, DuckngaMatchBind, nullptr,
-	                                       DuckngaQueryInitLocalState));
+	loader.RegisterFunction(CreateFunction(DUCKNGA_QUERY_FUNCTION_NAME, "query", DuckngaQueryBind));
+	loader.RegisterFunction(CreateFunction(DUCKNGA_MATCH_FUNCTION_NAME, "keyword", DuckngaMatchBind));
 }
 
 } // namespace duckdb
