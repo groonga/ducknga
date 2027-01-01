@@ -1,0 +1,71 @@
+# name: test/sql/ducknga_index_scan_drilldown.test
+# description: GROUP BY the results of a DUCKNGA index scan
+# group: [sql]
+
+# Copyright (C) 2027  Sutou Kouhei <kou@clear-code.com>
+#
+# This library is free software; you can redistribute it and/or
+# modify it under the terms of the GNU Lesser General Public
+# License as published by the Free Software Foundation; either
+# version 2.1 of the License, or (at your option) any later version.
+#
+# This library is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+# Lesser General Public License for more details.
+#
+# You should have received a copy of the GNU Lesser General Public
+# License along with this library; if not, write to the Free Software
+# Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301  USA
+
+require ducknga
+
+# Drilldown: GROUP BY the search results.
+statement ok
+CREATE TABLE drilldown AS
+SELECT i, CASE WHEN i % 2 = 0 THEN 'hit ' || i ELSE 'miss ' || i END AS content,
+       ['debug', 'info', 'error'][(i % 3)::INTEGER + 1] AS level,
+       ['tag' || (i % 4)::VARCHAR, 'tag' || (i % 5)::VARCHAR] AS tags
+FROM range(10000) AS t(i);
+
+statement ok
+CREATE INDEX drilldown_content ON drilldown USING DUCKNGA (content);
+
+query II
+SELECT level, count(*) FROM drilldown WHERE ducknga_query(content, 'hit') GROUP BY level ORDER BY level;
+----
+debug	1667
+error	1667
+info	1666
+
+query III
+SELECT level, i % 2 AS odd, count(*)
+FROM drilldown
+WHERE ducknga_query(content, 'hit OR miss')
+GROUP BY GROUPING SETS ((level), (odd))
+ORDER BY level NULLS LAST, odd;
+----
+debug	NULL	3334
+error	NULL	3333
+info	NULL	3333
+NULL	0	5000
+NULL	1	5000
+
+query II
+SELECT tag, count(*)
+FROM (SELECT unnest(tags) AS tag FROM drilldown WHERE ducknga_query(content, 'hit'))
+GROUP BY tag
+ORDER BY tag;
+----
+tag0	3500
+tag1	1000
+tag2	3500
+tag3	1000
+tag4	1000
+
+query II
+SELECT level, sum(ducknga_score()) FROM drilldown WHERE ducknga_query(content, 'hit') GROUP BY level ORDER BY level;
+----
+debug	1667.0
+error	1667.0
+info	1666.0
