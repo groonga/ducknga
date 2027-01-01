@@ -1,4 +1,4 @@
-# Copyright (C) 2026  Sutou Kouhei <kou@clear-code.com>
+# Copyright (C) 2026-2027  Sutou Kouhei <kou@clear-code.com>
 #
 # This library is free software; you can redistribute it and/or modify it under
 # the terms of the GNU Lesser General Public License as published by the Free
@@ -97,6 +97,9 @@ ducknga_generate_licenses_source(
 set(EXTENSION_SOURCES
     src/ducknga/ducknga_extension.cpp
     src/ducknga/groonga_query_context.cpp
+    src/ducknga/index.cpp
+    src/ducknga/index_info_function.cpp
+    src/ducknga/index_storage.cpp
     src/ducknga/query_function.cpp
     src/ducknga/snippet_html_function.cpp
     src/ducknga/licenses_function.cpp

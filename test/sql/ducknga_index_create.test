@@ -1,0 +1,97 @@
+# name: test/sql/ducknga_index_create.test
+# description: CREATE INDEX ... USING DUCKNGA with options, an expression and invalid arguments
+# group: [sql]
+
+# Copyright (C) 2027  Sutou Kouhei <kou@clear-code.com>
+#
+# This library is free software; you can redistribute it and/or
+# modify it under the terms of the GNU Lesser General Public
+# License as published by the Free Software Foundation; either
+# version 2.1 of the License, or (at your option) any later version.
+#
+# This library is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+# Lesser General Public License for more details.
+#
+# You should have received a copy of the GNU Lesser General Public
+# License along with this library; if not, write to the Free Software
+# Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301  USA
+
+require ducknga
+
+statement ok
+CREATE TABLE logs (id INTEGER, content VARCHAR);
+
+statement ok
+INSERT INTO logs VALUES (7, 'トランケート後');
+
+statement ok
+CREATE INDEX logs_content ON logs USING DUCKNGA (content);
+
+# Options
+statement ok
+CREATE INDEX logs_content_bigram ON logs USING DUCKNGA (content)
+  WITH (tokenizer = 'TokenBigram', normalizer = 'NormalizerAuto');
+
+query IIII
+SELECT index_name, tokenizer, normalizer, n_records FROM ducknga_index_info() ORDER BY index_name;
+----
+logs_content	TokenNgram	NormalizerNFKC("version", "17.0.0")	1
+logs_content_bigram	TokenBigram	NormalizerAuto	1
+
+statement ok
+DROP INDEX logs_content_bigram;
+
+query I
+SELECT index_name FROM ducknga_index_info();
+----
+logs_content
+
+# Expression
+statement ok
+CREATE INDEX logs_content_lower ON logs USING DUCKNGA (lower(content));
+
+query II
+SELECT index_name, n_records FROM ducknga_index_info() ORDER BY index_name;
+----
+logs_content	1
+logs_content_lower	1
+
+statement ok
+DROP INDEX logs_content_lower;
+
+statement error
+CREATE INDEX invalid ON logs USING DUCKNGA (content) WITH (tokenizer = 'TokenNothing');
+----
+<REGEX>:Invalid Input Error: ducknga: index <invalid>: invalid tokenizer: <TokenNothing>.*
+
+statement error
+CREATE INDEX invalid ON logs USING DUCKNGA (content) WITH (normalizer = 'NormalizerNothing');
+----
+<REGEX>:Invalid Input Error: ducknga: index <invalid>: invalid normalizer: <NormalizerNothing>.*
+
+statement error
+CREATE INDEX invalid ON logs USING DUCKNGA (content) WITH (unknown = 'value');
+----
+<REGEX>:Binder Error: ducknga: unknown DUCKNGA index option: <unknown>.*
+
+statement error
+CREATE INDEX invalid ON logs USING DUCKNGA (content) WITH (tokenizer = 1);
+----
+<REGEX>:Binder Error: ducknga: DUCKNGA index option <tokenizer> must be a string: <1>.*
+
+statement error
+CREATE INDEX invalid ON logs USING DUCKNGA (id);
+----
+<REGEX>:Binder Error: ducknga: DUCKNGA index supports only one VARCHAR column.*
+
+statement error
+CREATE INDEX invalid ON logs USING DUCKNGA (content, content);
+----
+<REGEX>:Binder Error: ducknga: DUCKNGA index supports only one VARCHAR column.*
+
+statement error
+CREATE UNIQUE INDEX invalid ON logs USING DUCKNGA (content);
+----
+<REGEX>:Binder Error: ducknga: DUCKNGA index can't be a constraint.*

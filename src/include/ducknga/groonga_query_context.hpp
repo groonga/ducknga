@@ -91,6 +91,9 @@ struct GroongaContextCloser {
 };
 using GroongaContext = std::unique_ptr<grn_ctx, GroongaContextCloser>;
 
+//! Opens a Groonga context. tag is used in the error message.
+GroongaContext DuckngaOpenGroongaContext(const char *tag);
+
 //! A Groonga context with a temporary database that has a table, a
 //! lexicon and an index column for the table. Texts aren't stored:
 //! they are indexed by the index column directly. A query is parsed

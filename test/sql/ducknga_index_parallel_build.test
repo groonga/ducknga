@@ -1,0 +1,58 @@
+# name: test/sql/ducknga_index_parallel_build.test
+# description: CREATE INDEX ... USING DUCKNGA builds an index in parallel
+# group: [sql]
+
+# Copyright (C) 2027  Sutou Kouhei <kou@clear-code.com>
+#
+# This library is free software; you can redistribute it and/or
+# modify it under the terms of the GNU Lesser General Public
+# License as published by the Free Software Foundation; either
+# version 2.1 of the License, or (at your option) any later version.
+#
+# This library is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+# Lesser General Public License for more details.
+#
+# You should have received a copy of the GNU Lesser General Public
+# License along with this library; if not, write to the Free Software
+# Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301  USA
+
+require ducknga
+
+# Multiple row groups are built in parallel.
+statement ok
+CREATE TABLE many AS
+SELECT i, CASE WHEN i % 10 = 0 THEN NULL ELSE 'text ' || i END AS content
+FROM range(300000) AS t(i);
+
+statement ok
+CREATE INDEX many_content ON many USING DUCKNGA (content);
+
+query II
+SELECT n_records, (SELECT count(content) FROM many) FROM ducknga_index_info();
+----
+270000	270000
+
+statement ok
+DELETE FROM many WHERE i % 3 = 0;
+
+statement ok
+INSERT INTO many SELECT i, 'new ' || i FROM range(300000, 320000) AS t(i);
+
+query II
+SELECT n_records, (SELECT count(content) FROM many) FROM ducknga_index_info();
+----
+200000	200000
+
+# DUCKNGA index can't be persisted yet.
+statement ok
+ATTACH '__TEST_DIR__/ducknga_index.duckdb' AS persistent;
+
+statement ok
+CREATE TABLE persistent.logs (content VARCHAR);
+
+statement error
+CREATE INDEX logs_content ON persistent.logs USING DUCKNGA (content);
+----
+<REGEX>:Not implemented Error: ducknga: DUCKNGA index can be created only in an in-memory database for now.*

@@ -34,14 +34,6 @@ constexpr grn_column_flags INDEX_FLAGS = GRN_OBJ_COLUMN_INDEX | GRN_OBJ_WITH_POS
 constexpr grn_expr_flags QUERY_FLAGS = GRN_EXPR_SYNTAX_QUERY | GRN_EXPR_ALLOW_PRAGMA;
 // NOLINTEND(bugprone-signed-bitwise,hicpp-signed-bitwise)
 
-GroongaContext OpenGroongaContext(const char *function_name) {
-	GroongaContext ctx(grn_ctx_open(0));
-	if (!ctx) {
-		throw IOException("%s: failed to open Groonga context", function_name);
-	}
-	return ctx;
-}
-
 //! Returns the string option or an empty string if it's NULL.
 string BindStringOption(BindScalarFunctionInput &input, const char *name, const char *function_name) {
 	auto value = input.TryGetConstant(Identifier(name));
@@ -55,6 +47,14 @@ string BindStringOption(BindScalarFunctionInput &input, const char *name, const 
 }
 
 } // namespace
+
+GroongaContext DuckngaOpenGroongaContext(const char *tag) {
+	GroongaContext ctx(grn_ctx_open(0));
+	if (!ctx) {
+		throw IOException("%s: failed to open Groonga context", tag);
+	}
+	return ctx;
+}
 
 DuckngaQueryBindData::DuckngaQueryBindData(bool query_is_null_p, string query_p, DuckngaTextOptions options_p)
     : query_is_null(query_is_null_p), query(std::move(query_p)), options(std::move(options_p)) {
@@ -131,7 +131,7 @@ bool DuckngaIsBlankQuery(const string &query) {
 }
 
 GroongaQueryContext::GroongaQueryContext(const char *function_name_p, const DuckngaTextOptions &options)
-    : function_name(function_name_p), ctx_owner(OpenGroongaContext(function_name_p)), ctx(ctx_owner.get()),
+    : function_name(function_name_p), ctx_owner(DuckngaOpenGroongaContext(function_name_p)), ctx(ctx_owner.get()),
       db(ctx, nullptr), expr(ctx, nullptr) {
 	ctx->encoding = GRN_ENC_UTF8;
 	db.reset(grn_db_create(ctx, nullptr, nullptr));

@@ -1,5 +1,5 @@
 /*
-  Copyright (C) 2026  Sutou Kouhei <kou@clear-code.com>
+  Copyright (C) 2026-2027  Sutou Kouhei <kou@clear-code.com>
 
   This library is free software; you can redistribute it and/or
   modify it under the terms of the GNU Lesser General Public
@@ -45,6 +45,8 @@
 
 #include "ducknga_extension.hpp"
 
+#include "ducknga/index.hpp"
+#include "ducknga/index_info_function.hpp"
 #include "ducknga/query_function.hpp"
 #include "ducknga/licenses.hpp"
 #include "ducknga/snippet_html_function.hpp"
@@ -76,6 +78,8 @@ static void LoadInternal(ExtensionLoader &loader) {
 	loader.RegisterFunction(ScalarFunction("groonga_version", {}, LogicalType::VARCHAR, GroongaVersionFunction));
 	RegisterDuckngaQueryFunction(loader);
 	RegisterDuckngaSnippetHTMLFunction(loader);
+	RegisterDuckngaIndexType(loader);
+	RegisterDuckngaIndexInfoFunction(loader);
 	RegisterDuckngaLicensesFunction(loader);
 }
 

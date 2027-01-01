@@ -1,0 +1,36 @@
+# name: test/sql/ducknga_index_temporary.test
+# description: CREATE INDEX ... USING DUCKNGA on a temporary table
+# group: [sql]
+
+# Copyright (C) 2027  Sutou Kouhei <kou@clear-code.com>
+#
+# This library is free software; you can redistribute it and/or
+# modify it under the terms of the GNU Lesser General Public
+# License as published by the Free Software Foundation; either
+# version 2.1 of the License, or (at your option) any later version.
+#
+# This library is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+# Lesser General Public License for more details.
+#
+# You should have received a copy of the GNU Lesser General Public
+# License along with this library; if not, write to the Free Software
+# Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301  USA
+
+require ducknga
+
+# A temporary table is in memory.
+statement ok
+CREATE TEMPORARY TABLE temporary_logs (content VARCHAR);
+
+statement ok
+CREATE INDEX temporary_logs_content ON temporary_logs USING DUCKNGA (content);
+
+statement ok
+INSERT INTO temporary_logs VALUES ('一時テーブル');
+
+query II
+SELECT catalog_name, n_records FROM ducknga_index_info() WHERE table_name = 'temporary_logs';
+----
+temp	1
