@@ -1,0 +1,83 @@
+# name: test/sql/ducknga_index_scan_transaction.test
+# description: DUCKNGA index scan with changes in the current transaction
+# group: [sql]
+
+# Copyright (C) 2027  Sutou Kouhei <kou@clear-code.com>
+#
+# This library is free software; you can redistribute it and/or
+# modify it under the terms of the GNU Lesser General Public
+# License as published by the Free Software Foundation; either
+# version 2.1 of the License, or (at your option) any later version.
+#
+# This library is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+# Lesser General Public License for more details.
+#
+# You should have received a copy of the GNU Lesser General Public
+# License along with this library; if not, write to the Free Software
+# Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301  USA
+
+require ducknga
+
+statement ok
+CREATE TABLE logs (id INTEGER, content VARCHAR, level VARCHAR);
+
+statement ok
+INSERT INTO logs VALUES
+  (1, 'サーバー障害が発生しました', 'error'),
+  (2, '正常に処理しました', 'info'),
+  (3, NULL, 'info'),
+  (4, '障害から復旧しました', 'info'),
+  (5, 'Connection TIMEOUT occurred', 'warn');
+
+statement ok
+CREATE INDEX logs_content ON logs USING DUCKNGA (content);
+
+# Changes in the current transaction are visible.
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO logs VALUES (6, '未コミットの障害', 'error');
+
+statement ok
+DELETE FROM logs WHERE id = 1;
+
+statement ok
+UPDATE logs SET content = '障害が再発しました' WHERE id = 2;
+
+query I
+SELECT id FROM logs WHERE ducknga_query(content, '障害') ORDER BY id;
+----
+2
+4
+6
+
+query I
+SELECT id FROM logs WHERE ducknga_query(content, '障害') OR ducknga_query(content, '未コミット') ORDER BY id;
+----
+2
+4
+6
+
+statement ok
+ROLLBACK
+
+query I
+SELECT id FROM logs WHERE ducknga_query(content, '障害') ORDER BY id;
+----
+1
+4
+
+statement ok
+DELETE FROM logs WHERE id = 4;
+
+statement ok
+UPDATE logs SET content = '障害が再発しました' WHERE id = 2;
+
+query I
+SELECT id FROM logs WHERE ducknga_query(content, '障害') ORDER BY id;
+----
+1
+2

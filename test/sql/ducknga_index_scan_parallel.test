@@ -1,0 +1,74 @@
+# name: test/sql/ducknga_index_scan_parallel.test
+# description: DUCKNGA index scan in parallel
+# group: [sql]
+
+# Copyright (C) 2027  Sutou Kouhei <kou@clear-code.com>
+#
+# This library is free software; you can redistribute it and/or
+# modify it under the terms of the GNU Lesser General Public
+# License as published by the Free Software Foundation; either
+# version 2.1 of the License, or (at your option) any later version.
+#
+# This library is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+# Lesser General Public License for more details.
+#
+# You should have received a copy of the GNU Lesser General Public
+# License along with this library; if not, write to the Free Software
+# Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301  USA
+
+require ducknga
+
+# The rows are scanned in parallel but the insertion order is kept.
+statement ok
+SET threads = 4;
+
+statement ok
+CREATE TABLE parallel AS
+SELECT i, CASE WHEN i % 3 = 0 THEN 'hit ' || i ELSE 'miss ' || i END AS content FROM range(500000) AS t(i);
+
+statement ok
+CREATE INDEX parallel_content ON parallel USING DUCKNGA (content);
+
+foreach query hit 123456 1234
+
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT i FROM parallel WHERE ducknga_query(content, '${query}');
+
+query I
+SELECT count(*) FROM (SELECT i, lag(i) OVER (ORDER BY rowid) AS previous FROM result) WHERE previous > i;
+----
+0
+
+endloop
+
+query II
+SELECT count(*), sum(i) FROM parallel WHERE ducknga_query(content, 'hit');
+----
+166667	41666583333
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO parallel SELECT i, 'hit ' || i FROM range(500000, 800000) AS t(i);
+
+statement ok
+DELETE FROM parallel WHERE i < 100000;
+
+query II
+SELECT count(*), sum(i) FROM parallel WHERE ducknga_query(content, 'hit');
+----
+433333	234999750000
+
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT i FROM parallel WHERE ducknga_query(content, 'hit');
+
+query I
+SELECT count(*) FROM (SELECT i, lag(i) OVER (ORDER BY rowid) AS previous FROM result) WHERE previous > i;
+----
+0
+
+statement ok
+ROLLBACK

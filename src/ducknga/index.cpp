@@ -191,6 +191,44 @@ DuckngaIndexStats DuckngaIndex::GetStats() const {
 	return {grn_table_size(ctx, table), grn_table_size(ctx, lexicon)};
 }
 
+void DuckngaIndex::Search(const string &query, vector<row_t> &row_ids) const {
+	row_ids.clear();
+	if (DuckngaIsBlankQuery(query)) {
+		return;
+	}
+	lock_guard<mutex> guard(groonga_lock);
+	if (!groonga_db) {
+		return;
+	}
+	ApplyPendingDeletesLocked();
+
+	auto expr = DuckngaParseQuery(ctx, table, index, query,
+	                              StringUtil::Format("ducknga: index <%s>", name.GetIdentifierName()));
+
+	grn::UniqueObj result(ctx, grn_table_select(ctx, table, expr.get(), nullptr, GRN_OP_OR));
+	CheckError("select");
+	row_ids.reserve(grn_table_size(ctx, result.get()));
+	auto cursor = grn_table_cursor_open(ctx, result.get(), nullptr, 0, nullptr, 0, 0, -1, 0);
+	CheckError("open cursor");
+	grn_id result_id;
+	while ((result_id = grn_table_cursor_next(ctx, cursor)) != GRN_ID_NIL) {
+		grn_id record_id = GRN_ID_NIL;
+		if (grn_table_get_key(ctx, result.get(), result_id, &record_id, sizeof(grn_id)) != sizeof(grn_id)) {
+			continue;
+		}
+		row_t row_id = 0;
+		if (grn_table_get_key(ctx, table, record_id, &row_id, sizeof(row_t)) != sizeof(row_t)) {
+			continue;
+		}
+		row_ids.push_back(row_id);
+	}
+	grn_table_cursor_close(ctx, cursor);
+	CheckError("close cursor");
+	// Record IDs of deleted rows are reused. So they aren't in row ID
+	// order.
+	std::sort(row_ids.begin(), row_ids.end());
+}
+
 ErrorData DuckngaIndex::Append(IndexLock &lock, DataChunk &chunk, Vector &row_ids) {
 	try {
 		DataChunk keys;

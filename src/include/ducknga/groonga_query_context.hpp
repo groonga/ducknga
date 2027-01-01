@@ -19,6 +19,7 @@
 #pragma once
 
 #include "duckdb.hpp"
+#include "duckdb/common/types/selection_vector.hpp"
 #include "duckdb/function/scalar_function.hpp"
 
 #include <groonga.hpp>
@@ -29,7 +30,7 @@ namespace duckdb {
 
 constexpr const char *DUCKNGA_DEFAULT_TOKENIZER = "TokenNgram";
 constexpr const char *DUCKNGA_DEFAULT_NORMALIZER = "NormalizerNFKC(\"version\", \"17.0.0\")";
-//! The names of the options. They will be the same as the options of
+//! The names of the options. They are the same as the options of
 //! CREATE INDEX ... USING DUCKNGA WITH (...).
 constexpr const char *DUCKNGA_TOKENIZER_OPTION = "tokenizer";
 constexpr const char *DUCKNGA_NORMALIZER_OPTION = "normalizer";
@@ -83,6 +84,10 @@ string DuckngaKeywordToQuery(const string &keyword);
 //! Whether query has only white spaces. Groonga's query syntax rejects
 //! it. A blank query matches nothing.
 bool DuckngaIsBlankQuery(const string &query);
+
+//! Parses query in Groonga's query syntax for the records in table.
+//! index is the default column. tag is the prefix of error messages.
+grn::UniqueObj DuckngaParseQuery(grn_ctx *ctx, grn_obj *table, grn_obj *index, const string &query, const string &tag);
 
 struct GroongaContextCloser {
 	void operator()(grn_ctx *ctx) const {
@@ -152,6 +157,8 @@ class GroongaChunkMatcher {
 public:
 	GroongaChunkMatcher(const char *function_name, const string &query, const DuckngaTextOptions &options);
 
+	//! Sets the matched rows to selection and returns the number of them.
+	idx_t Match(const Vector &texts, idx_t count, SelectionVector &selection);
 	//! Writes whether each text matches to result. A NULL text is NULL.
 	void MatchBoolean(const Vector &texts, idx_t count, Vector &result);
 

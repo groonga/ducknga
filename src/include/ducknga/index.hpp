@@ -55,6 +55,9 @@ public:
 	void AddCollections(vector<unique_ptr<ColumnDataCollection>> &collections);
 
 	DuckngaIndexStats GetStats() const;
+	//! Sets the row IDs that match query in ascending order. query is in
+	//! Groonga's query syntax.
+	void Search(const string &query, vector<row_t> &row_ids) const;
 	const DuckngaTextOptions &GetOptions() const {
 		return options;
 	}

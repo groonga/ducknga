@@ -51,6 +51,26 @@ string BindStringOption(BindScalarFunctionInput &input, const char *name, const 
 
 } // namespace
 
+grn::UniqueObj DuckngaParseQuery(grn_ctx *ctx, grn_obj *table, grn_obj *index, const string &query, const string &tag) {
+	auto check_error = [&](const char *action) {
+		if (ctx->rc != GRN_SUCCESS) {
+			throw IOException("%s: failed to %s: %s", tag, action, ctx->errbuf);
+		}
+	};
+	grn::UniqueObj expr(ctx, grn_expr_create(ctx, nullptr, 0));
+	check_error("create expression");
+	auto record = grn_expr_add_var(ctx, expr.get(), nullptr, 0);
+	check_error("add expression variable");
+	grn_obj_reinit(ctx, record, grn_obj_id(ctx, table), 0);
+	check_error("initialize expression variable");
+	grn_expr_parse(ctx, expr.get(), query.c_str(), static_cast<unsigned int>(query.size()), index, GRN_OP_MATCH,
+	               GRN_OP_AND, QUERY_FLAGS);
+	if (ctx->rc != GRN_SUCCESS) {
+		throw InvalidInputException("%s: invalid query: <%s>: %s", tag, query, ctx->errbuf);
+	}
+	return expr;
+}
+
 GroongaContext DuckngaOpenGroongaContext(const char *tag) {
 	GroongaContext ctx(grn_ctx_open(0));
 	if (!ctx) {
@@ -150,17 +170,7 @@ GroongaQueryContext::GroongaQueryContext(const char *function_name_p, const Duck
 }
 
 void GroongaQueryContext::ParseQuery(const string &query) {
-	expr.reset(grn_expr_create(ctx, nullptr, 0));
-	CheckError("create expression");
-	auto record = grn_expr_add_var(ctx, expr.get(), nullptr, 0);
-	CheckError("add expression variable");
-	grn_obj_reinit(ctx, record, grn_obj_id(ctx, table), 0);
-	CheckError("initialize expression variable");
-	grn_expr_parse(ctx, expr.get(), query.c_str(), static_cast<unsigned int>(query.size()), index, GRN_OP_MATCH,
-	               GRN_OP_AND, QUERY_FLAGS);
-	if (ctx->rc != GRN_SUCCESS) {
-		throw InvalidInputException("%s: invalid query: <%s>: %s", function_name, query, ctx->errbuf);
-	}
+	expr = DuckngaParseQuery(ctx, table, index, query, function_name);
 }
 
 void GroongaQueryContext::CheckError(const char *tag) const {
@@ -223,6 +233,20 @@ grn_obj *GroongaChunkMatcher::Search(const Vector &texts) {
 	result_set.reset(grn_table_select(ctx, table, query_context.Expression(), nullptr, GRN_OP_OR));
 	query_context.CheckError("select");
 	return result_set.get();
+}
+
+idx_t GroongaChunkMatcher::Match(const Vector &texts, idx_t count, SelectionVector &selection) {
+	auto result = Search(texts);
+	if (!result) {
+		return 0;
+	}
+	idx_t n_matched = 0;
+	for (idx_t i = 0; i < count; i++) {
+		if (grn_table_get(ctx, result, &ids[i], sizeof(grn_id)) != GRN_ID_NIL) {
+			selection.set_index(n_matched++, i);
+		}
+	}
+	return n_matched;
 }
 
 void GroongaChunkMatcher::MatchBoolean(const Vector &texts, idx_t count, Vector &result) {

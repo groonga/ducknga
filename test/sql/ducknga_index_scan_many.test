@@ -1,0 +1,95 @@
+# name: test/sql/ducknga_index_scan_many.test
+# description: DUCKNGA index scan with many rows
+# group: [sql]
+
+# Copyright (C) 2027  Sutou Kouhei <kou@clear-code.com>
+#
+# This library is free software; you can redistribute it and/or
+# modify it under the terms of the GNU Lesser General Public
+# License as published by the Free Software Foundation; either
+# version 2.1 of the License, or (at your option) any later version.
+#
+# This library is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+# Lesser General Public License for more details.
+#
+# You should have received a copy of the GNU Lesser General Public
+# License along with this library; if not, write to the Free Software
+# Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301  USA
+
+require ducknga
+
+# Many rows: more than STANDARD_VECTOR_SIZE.
+statement ok
+CREATE TABLE many AS
+SELECT i, CASE WHEN i % 3 = 0 THEN '障害 ' || i ELSE '正常 ' || i END AS content
+FROM range(10000) t(i);
+
+statement ok
+CREATE INDEX many_content ON many USING DUCKNGA (content);
+
+statement ok
+DELETE FROM many WHERE i % 2 = 0;
+
+query II
+SELECT count(*), sum(i) FROM many WHERE ducknga_query(content, '障害');
+----
+1667	8336667
+
+query II
+SELECT count(*), sum(i) FROM many WHERE i % 3 = 0 AND i % 2 = 1;
+----
+1667	8336667
+
+# A few hits are fetched by row IDs. Many hits are filtered while
+# scanning.
+query II
+SELECT i, content FROM many WHERE ducknga_query(content, '9999 OR 4999');
+----
+4999	正常 4999
+9999	障害 9999
+
+# Many hits (more than index_scan_max_count) are filtered while
+# scanning the committed rows.
+query III
+SELECT count(*), sum(i), count(content) FROM many WHERE ducknga_query(content, '障害 OR 正常');
+----
+5000	25000000	5000
+
+query II
+SELECT i, content FROM many WHERE ducknga_query(content, '障害 OR 正常') AND i > 9990 ORDER BY i;
+----
+9991	正常 9991
+9993	障害 9993
+9995	正常 9995
+9997	正常 9997
+9999	障害 9999
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM many WHERE i = 4999;
+
+statement ok
+INSERT INTO many VALUES (20001, '正常 9999');
+
+query II
+SELECT i, content FROM many WHERE ducknga_query(content, '9999 OR 4999') ORDER BY i;
+----
+9999	障害 9999
+20001	正常 9999
+
+query I
+SELECT count(*) FROM many WHERE ducknga_query(content, '障害 OR 9999');
+----
+1668
+
+query II
+SELECT count(*), max(i) FROM many WHERE ducknga_query(content, '障害 OR 正常');
+----
+5000	20001
+
+statement ok
+ROLLBACK

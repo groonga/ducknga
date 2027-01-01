@@ -1,0 +1,158 @@
+# name: test/sql/ducknga_index_scan.test
+# description: ducknga_query() uses a DUCKNGA index
+# group: [sql]
+
+# Copyright (C) 2027  Sutou Kouhei <kou@clear-code.com>
+#
+# This library is free software; you can redistribute it and/or
+# modify it under the terms of the GNU Lesser General Public
+# License as published by the Free Software Foundation; either
+# version 2.1 of the License, or (at your option) any later version.
+#
+# This library is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+# Lesser General Public License for more details.
+#
+# You should have received a copy of the GNU Lesser General Public
+# License along with this library; if not, write to the Free Software
+# Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301  USA
+
+require ducknga
+
+statement ok
+CREATE TABLE logs (id INTEGER, content VARCHAR, level VARCHAR);
+
+statement ok
+INSERT INTO logs VALUES
+  (1, 'サーバー障害が発生しました', 'error'),
+  (2, '正常に処理しました', 'info'),
+  (3, NULL, 'info'),
+  (4, '障害から復旧しました', 'info'),
+  (5, 'Connection TIMEOUT occurred', 'warn');
+
+# Without an index, it's a sequential scan.
+query II
+EXPLAIN SELECT id FROM logs WHERE ducknga_query(content, '障害');
+----
+physical_plan	<!REGEX>:.*Ducknga Scan.*DUCKNGA Index: logs_content.*
+
+statement ok
+CREATE INDEX logs_content ON logs USING DUCKNGA (content);
+
+query II
+EXPLAIN SELECT id FROM logs WHERE ducknga_query(content, '障害');
+----
+physical_plan	<REGEX>:.*Ducknga Scan.*DUCKNGA Index: logs_content.*
+
+query I
+SELECT id FROM logs WHERE ducknga_query(content, '障害') ORDER BY id;
+----
+1
+4
+
+query I
+SELECT id FROM logs WHERE ducknga_query(content, 'timeout') ORDER BY id;
+----
+5
+
+query I
+SELECT id FROM logs WHERE ducknga_query(content, '障害 OR 正常') ORDER BY id;
+----
+1
+2
+4
+
+query I
+SELECT id FROM logs WHERE ducknga_query(content, '障害 -復旧') ORDER BY id;
+----
+1
+
+query I
+SELECT count(*) FROM logs WHERE ducknga_query(content, '存在しない');
+----
+0
+
+# Other filters are evaluated above the index scan.
+query II
+SELECT level, id FROM logs WHERE ducknga_query(content, '障害') AND level = 'info' ORDER BY id;
+----
+info	4
+
+query I
+SELECT id FROM logs WHERE ducknga_query(content, '障害') AND content LIKE '%発生%' ORDER BY id;
+----
+1
+
+query I
+SELECT id FROM logs WHERE ducknga_query(content, '障害') AND id > 1 ORDER BY id;
+----
+4
+
+# ducknga_query()s for the same index are combined into one query.
+query II
+EXPLAIN SELECT id FROM logs WHERE ducknga_query(content, '障害') AND ducknga_query(content, '発生');
+----
+physical_plan	<REGEX>:.*Query: \(障害\) \(発生\).*
+
+query I
+SELECT id FROM logs WHERE ducknga_query(content, '障害') AND ducknga_query(content, '発生') ORDER BY id;
+----
+1
+
+query II
+EXPLAIN SELECT id FROM logs WHERE ducknga_query(content, '障害') OR ducknga_query(content, 'timeout');
+----
+physical_plan	<REGEX>:.*Query: \(障害\) OR \(timeout\).*
+
+query I
+SELECT id FROM logs WHERE ducknga_query(content, '障害') OR ducknga_query(content, 'timeout') ORDER BY id;
+----
+1
+4
+5
+
+query I
+SELECT id FROM logs
+WHERE (ducknga_query(content, '障害') OR ducknga_query(content, '正常')) AND
+      ducknga_query(content, '処理 OR 発生') AND
+      level = 'info'
+ORDER BY id;
+----
+2
+
+# OR isn't pushed into the index scan.
+query I
+SELECT id FROM logs WHERE ducknga_query(content, '障害') OR id = 2 ORDER BY id;
+----
+1
+2
+4
+
+query II
+EXPLAIN SELECT id FROM logs WHERE ducknga_query(content, '障害') OR id = 2;
+----
+physical_plan	<!REGEX>:.*Ducknga Scan.*DUCKNGA Index: logs_content.*
+
+query II
+SELECT id, content FROM logs WHERE ducknga_query(content, '障害') ORDER BY id;
+----
+1	サーバー障害が発生しました
+4	障害から復旧しました
+
+query I
+SELECT rowid FROM logs WHERE ducknga_query(content, '障害') ORDER BY rowid;
+----
+0
+3
+
+# The NULL query matches nothing.
+query I
+SELECT count(*) FROM logs WHERE ducknga_query(content, NULL);
+----
+0
+
+statement error
+SELECT * FROM logs WHERE ducknga_query(content, '(障害');
+----
+invalid query

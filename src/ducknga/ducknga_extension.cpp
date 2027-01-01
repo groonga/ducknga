@@ -47,6 +47,7 @@
 
 #include "ducknga/index.hpp"
 #include "ducknga/index_info_function.hpp"
+#include "ducknga/index_scan.hpp"
 #include "ducknga/query_function.hpp"
 #include "ducknga/licenses.hpp"
 #include "ducknga/snippet_html_function.hpp"
@@ -80,6 +81,7 @@ static void LoadInternal(ExtensionLoader &loader) {
 	RegisterDuckngaSnippetHTMLFunction(loader);
 	RegisterDuckngaIndexType(loader);
 	RegisterDuckngaIndexInfoFunction(loader);
+	RegisterDuckngaIndexScan(loader);
 	RegisterDuckngaLicensesFunction(loader);
 }
 

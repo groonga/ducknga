@@ -1,0 +1,174 @@
+# name: test/sql/ducknga_index_delta.test
+# description: DUCKNGA index with transactions that started before changes
+# group: [sql]
+
+# Copyright (C) 2027  Sutou Kouhei <kou@clear-code.com>
+#
+# This library is free software; you can redistribute it and/or
+# modify it under the terms of the GNU Lesser General Public
+# License as published by the Free Software Foundation; either
+# version 2.1 of the License, or (at your option) any later version.
+#
+# This library is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+# Lesser General Public License for more details.
+#
+# You should have received a copy of the GNU Lesser General Public
+# License along with this library; if not, write to the Free Software
+# Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301  USA
+
+
+require ducknga
+
+statement ok
+CREATE TABLE logs (id INTEGER, content VARCHAR);
+
+statement ok
+INSERT INTO logs VALUES
+  (1, '障害 障害が発生しました'),
+  (2, '障害: 接続タイムアウト'),
+  (3, '正常に処理しました'),
+  (4, NULL);
+
+statement ok
+CREATE INDEX logs_content ON logs USING DUCKNGA (content);
+
+# con1 starts a transaction before the changes by con2.
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM logs;
+----
+4
+
+statement ok con2
+DELETE FROM logs WHERE id = 1;
+
+statement ok con2
+UPDATE logs SET content = '復旧しました' WHERE id = 2;
+
+statement ok con2
+DELETE FROM logs WHERE id = 4;
+
+statement ok con2
+INSERT INTO logs VALUES (5, '障害が再発しました');
+
+# con1 still sees the deleted rows and the old values.
+query I con1
+SELECT id FROM logs WHERE ducknga_query(content, '障害') ORDER BY id;
+----
+1
+2
+
+query I con1
+SELECT count(*) FROM logs WHERE ducknga_query(content, '復旧');
+----
+0
+
+query II con1
+EXPLAIN SELECT id FROM logs WHERE ducknga_query(content, '障害');
+----
+physical_plan	<REGEX>:.*Ducknga Scan.*DUCKNGA Index: logs_content.*
+
+# con2 sees the new values.
+query I con2
+SELECT id FROM logs WHERE ducknga_query(content, '障害') ORDER BY id;
+----
+5
+
+query I con2
+SELECT id FROM logs WHERE ducknga_query(content, '復旧') ORDER BY id;
+----
+2
+
+statement ok con1
+COMMIT
+
+query I con1
+SELECT id FROM logs WHERE ducknga_query(content, '障害') ORDER BY id;
+----
+5
+
+# Many hits: the committed rows are scanned and filtered by the row IDs.
+statement ok
+CREATE TABLE many AS
+SELECT i, CASE WHEN i % 10 = 0 THEN NULL ELSE '障害 ' || i END AS content FROM range(100000) AS t(i);
+
+statement ok
+CREATE INDEX many_content ON many USING DUCKNGA (content);
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM many;
+----
+100000
+
+statement ok con2
+DELETE FROM many WHERE i % 2 = 0;
+
+statement ok con2
+UPDATE many SET content = 'updated ' || i WHERE i % 3 = 0;
+
+query I con1
+SELECT count(*) FROM many WHERE ducknga_query(content, '障害');
+----
+90000
+
+query I con1
+SELECT count(*) FROM many WHERE ducknga_query(content, '12345');
+----
+1
+
+query I con2
+SELECT count(*) FROM many WHERE ducknga_query(content, '障害');
+----
+33333
+
+query I con2
+SELECT count(*) FROM many WHERE ducknga_query(content, 'updated');
+----
+16667
+
+statement ok con1
+COMMIT
+
+query I con1
+SELECT count(*) FROM many WHERE ducknga_query(content, '障害');
+----
+33333
+
+# A rolled back delete doesn't change the results.
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM many;
+----
+50000
+
+statement ok con2
+BEGIN
+
+statement ok con2
+DELETE FROM many WHERE i % 5 = 1;
+
+statement ok con2
+ROLLBACK
+
+query I con1
+SELECT count(*) FROM many WHERE ducknga_query(content, '障害');
+----
+33333
+
+statement ok con1
+COMMIT
+
+query I
+SELECT count(*) FROM many WHERE ducknga_query(content, '障害');
+----
+33333
+

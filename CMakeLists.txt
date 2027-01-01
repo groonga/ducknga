@@ -99,6 +99,7 @@ set(EXTENSION_SOURCES
     src/ducknga/groonga_query_context.cpp
     src/ducknga/index.cpp
     src/ducknga/index_info_function.cpp
+    src/ducknga/index_scan.cpp
     src/ducknga/index_storage.cpp
     src/ducknga/query_function.cpp
     src/ducknga/snippet_html_function.cpp
