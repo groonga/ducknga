@@ -44,15 +44,3 @@ query II
 SELECT n_records, (SELECT count(content) FROM many) FROM ducknga_index_info();
 ----
 200000	200000
-
-# DUCKNGA index can't be persisted yet.
-statement ok
-ATTACH '__TEST_DIR__/ducknga_index.duckdb' AS persistent;
-
-statement ok
-CREATE TABLE persistent.logs (content VARCHAR);
-
-statement error
-CREATE INDEX logs_content ON persistent.logs USING DUCKNGA (content);
-----
-<REGEX>:Not implemented Error: ducknga: DUCKNGA index can be created only in an in-memory database for now.*

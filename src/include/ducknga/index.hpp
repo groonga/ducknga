@@ -86,12 +86,16 @@ private:
 	void RemoveRecordLocked(row_t row_id, const string_t &value);
 	void CheckError(const char *tag) const;
 	void CreateGroongaDatabase();
+	void OpenGroongaDatabase();
 	//! Creates a Groonga database if it doesn't exist yet.
 	void EnsureGroongaDatabaseLocked();
 	//! Closes the Groonga database without writing back changes.
 	void CloseGroongaDatabaseLocked();
 	//! Applies pending deletes in Groonga's record ID order.
 	void ApplyPendingDeletesLocked() const;
+	//! Writes all Groonga's changes back to the storage.
+	void FlushLocked();
+	IndexStorageInfo CreateStorageInfo(const case_insensitive_map_t<Value> &options);
 	void SetModule(grn_info_type type, const char *label, const string &module);
 
 	DuckngaTextOptions options;

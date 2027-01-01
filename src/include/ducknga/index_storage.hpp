@@ -24,6 +24,7 @@
 #include "duckdb/common/mutex.hpp"
 #include "duckdb/common/set.hpp"
 #include "duckdb/storage/buffer/buffer_handle.hpp"
+#include "duckdb/storage/index_storage_info.hpp"
 
 #include <groonga.hpp>
 
@@ -34,12 +35,21 @@ namespace duckdb {
 //!
 //! Each file is split into chunks. A block has multiple chunks. Blocks
 //! aren't pinned while they aren't accessed. So DuckDB can evict
-//! them. Chunks for holes aren't allocated.
+//! them. Dirty blocks are written to new on-disk blocks on
+//! checkpoint. The list of files and their chunks is stored in the
+//! options of IndexStorageInfo. Chunks for holes aren't allocated.
+//!
+//! DuckDB knows the on-disk blocks of an index only by
+//! IndexStorageInfo::allocator_infos. So blocks are stored to it like
+//! the buffers of a FixedSizeAllocator.
 //!
 //! A mapping is a copy of the region. Groonga writes back a mapping
-//! by sync.
+//! by sync. So Groonga must flush all objects before serialization.
 class DuckngaIndexStorage {
 public:
+	//! The key of IndexStorageInfo::options for the file list.
+	static constexpr const char *FILES_OPTION_NAME = "ducknga_files";
+
 	//! ctx is used only to open and close the IO backend.
 	DuckngaIndexStorage(grn_ctx *ctx, BlockManager &block_manager);
 	~DuckngaIndexStorage();
@@ -51,7 +61,16 @@ public:
 		return backend;
 	}
 
-	//! Drops all blocks.
+	//! Restores files from storage information.
+	void Load(const IndexStorageInfo &info);
+	//! Writes all dirty blocks.
+	void SerializeBlocks(QueryContext context);
+	//! Returns all blocks for the WAL. They are pinned until the next
+	//! serialization.
+	vector<IndexBufferInfo> InitSerializationToWAL();
+	//! Stores the file list and the block list to info.
+	void FillInfo(IndexStorageInfo &info);
+	//! Drops all blocks without freeing their on-disk blocks.
 	void DisownBlocks();
 	//! Frees all files.
 	void Reset();
@@ -88,9 +107,14 @@ private:
 	static grn_rc PathWarm(grn_ctx *ctx, const char *path, void *user_data);
 
 	struct Block {
-		//! This isn't pinned. This is nullptr if the block isn't
-		//! allocated yet.
+		//! The on-disk block of the last checkpoint. If dirty is true,
+		//! this is the old version that is freed on serialization.
+		block_id_t block_id = INVALID_BLOCK;
+		//! This isn't pinned. This is nullptr if the on-disk block isn't
+		//! registered yet.
 		shared_ptr<BlockHandle> handle;
+		//! handle is a transient block that isn't written yet.
+		bool dirty = false;
 		//! The bit mask of used chunks.
 		uint16_t used = 0;
 	};
@@ -99,8 +123,9 @@ private:
 
 	idx_t NewChunk();
 	void FreeChunk(idx_t chunk);
-	//! Allocates the block if it isn't allocated yet.
 	BufferHandle PinBlock(Block &block);
+	//! Makes the block dirty.
+	BufferHandle PinBlockForWrite(Block &block);
 	data_ptr_t GetChunkData(BufferHandle &handle, idx_t chunk) const;
 	void ClearBlocks();
 	//! Runs the body of a callback. Groonga is C. So exceptions must not
@@ -122,8 +147,11 @@ private:
 	BlockManager &block_manager;
 	BufferManager &buffer_manager;
 	idx_t chunk_size;
+	//! The index is the block's buffer ID in FixedSizeAllocatorInfo.
 	vector<Block> blocks;
 	set<idx_t> blocks_with_free_space;
+	//! Blocks that are referred by the last WAL serialization.
+	vector<BufferHandle> wal_pins;
 	map<string, unique_ptr<File>> files;
 	//! Removed files that are still opened.
 	vector<unique_ptr<File>> removed_files;

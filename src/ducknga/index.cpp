@@ -31,7 +31,6 @@
 #include "duckdb/parser/parsed_data/create_index_info.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
 #include "duckdb/storage/data_table.hpp"
-#include "duckdb/storage/storage_manager.hpp"
 #include "duckdb/storage/table/data_table_info.hpp"
 #include "duckdb/storage/table/index_entry.hpp"
 #include "duckdb/storage/table/table_index_list.hpp"
@@ -75,6 +74,7 @@ constexpr const char *DATABASE_PATH = "ducknga.db";
 constexpr const char *TABLE_NAME = "Records";
 constexpr const char *LEXICON_NAME = "Lexicon";
 constexpr const char *INDEX_NAME = "index";
+constexpr const char *INDEX_FULL_NAME = "Lexicon.index";
 
 DuckngaTextOptions ParseOptions(const case_insensitive_map_t<Value> &options) {
 	DuckngaTextOptions parsed;
@@ -112,8 +112,11 @@ DuckngaIndex::DuckngaIndex(const Identifier &name, IndexConstraintType constrain
 	grn_ctx_set_io_backend(ctx, storage->Backend());
 	CheckError("set IO backend");
 	if (storage_info.IsValid()) {
-		throw NotImplementedException("ducknga: index <%s>: DUCKNGA index can't be loaded yet",
-		                              name.GetIdentifierName());
+		storage->Load(storage_info);
+	}
+	// An empty index may not have a Groonga database yet.
+	if (storage->HasFiles()) {
+		OpenGroongaDatabase();
 	}
 }
 
@@ -289,16 +292,21 @@ void DuckngaIndex::DisownStorage(IndexLock &lock) {
 	storage->DisownBlocks();
 }
 
-// DUCKNGA index can be created only in an in-memory database for now.
-// So they aren't called.
 IndexStorageInfo DuckngaIndex::SerializeToDisk(QueryContext context, const case_insensitive_map_t<Value> &options) {
-	throw NotImplementedException("ducknga: index <%s>: DUCKNGA index can't be persisted yet",
-	                              name.GetIdentifierName());
+	IndexLock index_lock(*this);
+	lock_guard<mutex> guard(groonga_lock);
+	FlushLocked();
+	storage->SerializeBlocks(context);
+	return CreateStorageInfo(options);
 }
 
 IndexStorageInfo DuckngaIndex::SerializeToWAL(const case_insensitive_map_t<Value> &options) {
-	throw NotImplementedException("ducknga: index <%s>: DUCKNGA index can't be persisted yet",
-	                              name.GetIdentifierName());
+	lock_guard<mutex> guard(groonga_lock);
+	FlushLocked();
+	auto buffers = storage->InitSerializationToWAL();
+	auto info = CreateStorageInfo(options);
+	info.buffers.push_back(std::move(buffers));
+	return info;
 }
 
 void DuckngaIndex::CreateGroongaDatabase() {
@@ -314,6 +322,20 @@ void DuckngaIndex::CreateGroongaDatabase() {
 	SetModule(GRN_INFO_NORMALIZER, DUCKNGA_NORMALIZER_OPTION, options.GetNormalizer());
 	index = grn_column_create(ctx, lexicon, INDEX_NAME, strlen(INDEX_NAME), nullptr, INDEX_FLAGS, table);
 	CheckError("create index");
+}
+
+void DuckngaIndex::OpenGroongaDatabase() {
+	groonga_db.reset(grn_db_open(ctx, DATABASE_PATH));
+	CheckError("open database");
+	table = grn_ctx_get(ctx, TABLE_NAME, -1);
+	CheckError("open table");
+	lexicon = grn_ctx_get(ctx, LEXICON_NAME, -1);
+	CheckError("open lexicon");
+	index = grn_ctx_get(ctx, INDEX_FULL_NAME, -1);
+	CheckError("open index");
+	if (!table || !lexicon || !index) {
+		throw IOException("ducknga: index <%s>: broken Groonga database", name.GetIdentifierName());
+	}
 }
 
 void DuckngaIndex::EnsureGroongaDatabaseLocked() {
@@ -361,6 +383,23 @@ void DuckngaIndex::ApplyPendingDeletesLocked() const {
 	}
 	pending_deletes.clear();
 	pending_deletes_size = 0;
+}
+
+void DuckngaIndex::FlushLocked() {
+	if (!groonga_db) {
+		return;
+	}
+	ApplyPendingDeletesLocked();
+	grn_obj_flush_recursive(ctx, groonga_db.get());
+	CheckError("flush");
+}
+
+IndexStorageInfo DuckngaIndex::CreateStorageInfo(const case_insensitive_map_t<Value> &options) {
+	IndexStorageInfo info(name);
+	info.root = 0;
+	info.options = options;
+	storage->FillInfo(info);
+	return info;
 }
 
 void DuckngaIndex::AddKeysLocked(DataChunk &keys, Vector &row_ids) {
@@ -485,9 +524,6 @@ public:
 unique_ptr<IndexBuildBindData> DuckngaIndexBuildBind(IndexBuildBindInput &input) {
 	if (input.info.constraint_type != IndexConstraintType::NONE) {
 		throw BinderException("ducknga: DUCKNGA index can't be a constraint");
-	}
-	if (!input.table.GetStorage().db.GetStorageManager().InMemory()) {
-		throw NotImplementedException("ducknga: DUCKNGA index can be created only in an in-memory database for now");
 	}
 	if (input.expressions.size() != 1 || input.expressions[0]->GetReturnType().id() != LogicalTypeId::VARCHAR) {
 		throw BinderException("ducknga: DUCKNGA index supports only one VARCHAR column");

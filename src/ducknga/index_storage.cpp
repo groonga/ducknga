@@ -24,6 +24,7 @@
 
 #include <groonga/plugin.h>
 
+#include <bitset>
 #include <cinttypes>
 #include <cstdlib>
 #include <cstring>
@@ -31,6 +32,8 @@
 namespace duckdb {
 
 namespace {
+
+constexpr uint32_t FILES_FORMAT_VERSION = 1;
 
 constexpr MemoryTag MEMORY_TAG = MemoryTag::EXTENSION;
 
@@ -65,6 +68,58 @@ union MapHeader {
 MapHeader *GetMapHeader(void *start) {
 	return static_cast<MapHeader *>(start) - 1;
 }
+
+class FilesWriter {
+public:
+	template <class T>
+	void Write(T value) {
+		data.append(reinterpret_cast<const char *>(&value), sizeof(T));
+	}
+
+	void WriteString(const string &value) {
+		Write<uint64_t>(value.size());
+		data.append(value);
+	}
+
+	string data;
+};
+
+class FilesReader {
+public:
+	explicit FilesReader(const string &data) : data(data) {
+	}
+
+	template <class T>
+	T Read() {
+		T value;
+		Check(sizeof(T));
+		memcpy(&value, data.data() + offset, sizeof(T));
+		offset += sizeof(T);
+		return value;
+	}
+
+	string ReadString() {
+		auto size = Read<uint64_t>();
+		Check(size);
+		string value = data.substr(offset, size);
+		offset += size;
+		return value;
+	}
+
+	bool IsEnd() const {
+		return offset == data.size();
+	}
+
+private:
+	void Check(uint64_t size) const {
+		if (size > data.size() - offset) {
+			throw SerializationException("ducknga: broken DUCKNGA index storage information: too short");
+		}
+	}
+
+	const string &data;
+	idx_t offset = 0;
+};
 
 } // namespace
 
@@ -108,6 +163,156 @@ DuckngaIndexStorage::~DuckngaIndexStorage() {
 	grn_io_backend_close(ctx, backend);
 }
 
+void DuckngaIndexStorage::Load(const IndexStorageInfo &info) {
+	lock_guard<mutex> guard(lock);
+	if (info.allocator_infos.size() != 1) {
+		throw SerializationException("ducknga: DUCKNGA index must have one allocator: %llu",
+		                             info.allocator_infos.size());
+	}
+	auto &allocator_info = info.allocator_infos[0];
+	if (allocator_info.segment_size != chunk_size) {
+		throw SerializationException("ducknga: DUCKNGA index chunk size is different: %llu: expected: %llu",
+		                             allocator_info.segment_size, chunk_size);
+	}
+	auto it = info.options.find(FILES_OPTION_NAME);
+	if (it == info.options.end() || it->second.IsNull() || it->second.type().id() != LogicalTypeId::BLOB) {
+		throw SerializationException("ducknga: DUCKNGA index storage information doesn't have file list");
+	}
+	auto n_blocks = allocator_info.buffer_ids.size();
+	if (allocator_info.block_pointers.size() != n_blocks || allocator_info.segment_counts.size() != n_blocks ||
+	    (allocator_info.transient_block_handles && allocator_info.transient_block_handles->size() != n_blocks)) {
+		throw SerializationException("ducknga: broken DUCKNGA index storage information: "
+		                             "the numbers of blocks are different");
+	}
+	for (idx_t i = 0; i < n_blocks; i++) {
+		auto nth_block = allocator_info.buffer_ids[i];
+		if (nth_block >= blocks.size()) {
+			blocks.resize(nth_block + 1);
+		}
+		auto &block = blocks[nth_block];
+		if (allocator_info.transient_block_handles) {
+			// The storage information keeps using this block. This
+			// block is copied on write because dirty is false.
+			block.handle = (*allocator_info.transient_block_handles)[i];
+		} else {
+			block.block_id = allocator_info.block_pointers[i].block_id;
+		}
+	}
+
+	auto &data = StringValue::Get(it->second);
+	FilesReader reader(data);
+	auto version = reader.Read<uint32_t>();
+	if (version != FILES_FORMAT_VERSION) {
+		throw SerializationException("ducknga: unsupported DUCKNGA index storage format: %u", version);
+	}
+	auto n_files = reader.Read<uint64_t>();
+	for (uint64_t i = 0; i < n_files; i++) {
+		auto file = make_uniq<File>();
+		file->path = reader.ReadString();
+		file->size = reader.Read<uint64_t>();
+		auto n_chunks = reader.Read<uint64_t>();
+		if (n_chunks != (file->size + chunk_size - 1) / chunk_size) {
+			throw SerializationException("ducknga: broken DUCKNGA index storage information: <%s>: "
+			                             "the number of chunks is %llu but the size is %llu",
+			                             file->path, n_chunks, file->size);
+		}
+		file->chunks.resize(n_chunks);
+		for (auto &chunk : file->chunks) {
+			chunk = reader.Read<idx_t>();
+			if (chunk == HOLE) {
+				continue;
+			}
+			auto nth_block = chunk / CHUNKS_PER_BLOCK;
+			auto mask = static_cast<uint16_t>(1U << (chunk % CHUNKS_PER_BLOCK));
+			auto valid = nth_block < blocks.size() && !(blocks[nth_block].used & mask) &&
+			             (blocks[nth_block].handle || blocks[nth_block].block_id != INVALID_BLOCK);
+			if (!valid) {
+				throw SerializationException("ducknga: broken DUCKNGA index storage information: <%s>: "
+				                             "invalid chunk: %llu",
+				                             file->path, chunk);
+			}
+			blocks[nth_block].used |= mask;
+		}
+		auto path = file->path;
+		files[path] = std::move(file);
+	}
+	if (!reader.IsEnd()) {
+		throw SerializationException("ducknga: broken DUCKNGA index storage information: garbage at the end");
+	}
+	for (idx_t i = 0; i < blocks.size(); i++) {
+		if (blocks[i].used != ALL_CHUNKS) {
+			blocks_with_free_space.insert(i);
+		}
+	}
+}
+
+void DuckngaIndexStorage::SerializeBlocks(QueryContext context) {
+	lock_guard<mutex> guard(lock);
+	wal_pins.clear();
+	for (auto &block : blocks) {
+		if (!block.dirty) {
+			continue;
+		}
+		// On-disk blocks aren't overwritten. The old block is freed
+		// after the checkpoint.
+		if (block.block_id != INVALID_BLOCK) {
+			block_manager.MarkBlockAsModified(block.block_id);
+		}
+		block.block_id = block_manager.GetFreeBlockIdForCheckpoint();
+		block.handle = block_manager.ConvertToPersistent(context, block.block_id, std::move(block.handle));
+		block.dirty = false;
+	}
+}
+
+vector<IndexBufferInfo> DuckngaIndexStorage::InitSerializationToWAL() {
+	lock_guard<mutex> guard(lock);
+	wal_pins.clear();
+	vector<IndexBufferInfo> buffers;
+	for (auto &block : blocks) {
+		if (block.used == 0) {
+			continue;
+		}
+		auto handle = PinBlock(block);
+		buffers.emplace_back(handle.GetDataMutable(), block_manager.GetBlockSize());
+		wal_pins.push_back(std::move(handle));
+	}
+	return buffers;
+}
+
+void DuckngaIndexStorage::FillInfo(IndexStorageInfo &info) {
+	lock_guard<mutex> guard(lock);
+	FilesWriter writer;
+	writer.Write<uint32_t>(FILES_FORMAT_VERSION);
+	writer.Write<uint64_t>(files.size());
+	for (auto &entry : files) {
+		auto &file = *entry.second;
+		writer.WriteString(file.path);
+		writer.Write<uint64_t>(file.size);
+		writer.Write<uint64_t>(file.chunks.size());
+		for (auto &chunk : file.chunks) {
+			writer.Write<idx_t>(chunk);
+		}
+	}
+	info.options[FILES_OPTION_NAME] = Value::BLOB(const_data_ptr_cast(writer.data.data()), writer.data.size());
+	// This must be the same order as InitSerializationToWAL().
+	FixedSizeAllocatorInfo allocator_info;
+	allocator_info.segment_size = chunk_size;
+	for (idx_t i = 0; i < blocks.size(); i++) {
+		auto &block = blocks[i];
+		if (block.used == 0) {
+			continue;
+		}
+		allocator_info.buffer_ids.push_back(i);
+		allocator_info.block_pointers.emplace_back(block.block_id, 0U);
+		allocator_info.segment_counts.push_back(std::bitset<CHUNKS_PER_BLOCK>(block.used).count());
+		allocator_info.allocation_sizes.push_back(block_manager.GetBlockSize());
+		if (block.used != ALL_CHUNKS) {
+			allocator_info.buffers_with_free_space.push_back(i);
+		}
+	}
+	info.allocator_infos.push_back(std::move(allocator_info));
+}
+
 void DuckngaIndexStorage::DisownBlocks() {
 	lock_guard<mutex> guard(lock);
 	ClearBlocks();
@@ -115,10 +320,22 @@ void DuckngaIndexStorage::DisownBlocks() {
 
 void DuckngaIndexStorage::Reset() {
 	lock_guard<mutex> guard(lock);
+	wal_pins.clear();
+	for (auto &block : blocks) {
+		// This is also called on shutdown. So this must not throw like
+		// the destructor of FixedSizeBuffer.
+		try {
+			if (block.block_id != INVALID_BLOCK) {
+				block_manager.MarkBlockAsModified(block.block_id);
+			}
+		} catch (...) { // NOLINT
+		}
+	}
 	ClearBlocks();
 }
 
 void DuckngaIndexStorage::ClearBlocks() {
+	wal_pins.clear();
 	blocks.clear();
 	blocks_with_free_space.clear();
 	files.clear();
@@ -138,13 +355,13 @@ bool DuckngaIndexStorage::HasFiles() const {
 
 idx_t DuckngaIndexStorage::GetInMemorySize() const {
 	lock_guard<mutex> guard(lock);
-	idx_t n_blocks = 0;
+	idx_t n_dirty_blocks = 0;
 	for (auto &block : blocks) {
-		if (block.handle) {
-			n_blocks++;
+		if (block.dirty) {
+			n_dirty_blocks++;
 		}
 	}
-	return n_blocks * block_manager.GetBlockAllocSize() + mapped_size;
+	return n_dirty_blocks * block_manager.GetBlockAllocSize() + mapped_size;
 }
 
 grn_rc DuckngaIndexStorage::Open(grn_ctx *ctx, const char *path, grn_io_backend_open_flags flags, void **file,
@@ -375,7 +592,7 @@ void DuckngaIndexStorage::WriteRange(File &file, const_data_ptr_t buffer, idx_t 
 				auto new_chunk = NewChunk();
 				BufferHandle handle;
 				try {
-					handle = PinBlock(blocks[new_chunk / CHUNKS_PER_BLOCK]);
+					handle = PinBlockForWrite(blocks[new_chunk / CHUNKS_PER_BLOCK]);
 				} catch (...) {
 					// The file must not refer to a chunk that has no data.
 					FreeChunk(new_chunk);
@@ -387,8 +604,15 @@ void DuckngaIndexStorage::WriteRange(File &file, const_data_ptr_t buffer, idx_t 
 				memcpy(data + chunk_offset, buffer, length);
 			}
 		} else {
-			auto handle = PinBlock(blocks[chunk / CHUNKS_PER_BLOCK]);
-			memcpy(GetChunkData(handle, chunk) + chunk_offset, buffer, length);
+			auto &block = blocks[chunk / CHUNKS_PER_BLOCK];
+			auto handle = PinBlock(block);
+			// Groonga writes back whole mappings even when only a
+			// part of them is changed. Unchanged blocks must not be
+			// written on checkpoint.
+			if (memcmp(GetChunkData(handle, chunk) + chunk_offset, buffer, length) != 0) {
+				handle = PinBlockForWrite(block);
+				memcpy(GetChunkData(handle, chunk) + chunk_offset, buffer, length);
+			}
 		}
 		buffer += length;
 		offset += length;
@@ -461,18 +685,35 @@ void DuckngaIndexStorage::FreeChunk(idx_t chunk) {
 		return;
 	}
 	// The block is reused by NewChunk().
+	if (block.block_id != INVALID_BLOCK) {
+		block_manager.MarkBlockAsModified(block.block_id);
+	}
 	block = Block();
 }
 
 BufferHandle DuckngaIndexStorage::PinBlock(Block &block) {
-	if (block.handle) {
+	if (!block.handle) {
+		block.handle = block_manager.RegisterBlock(block.block_id);
+	}
+	return buffer_manager.Pin(block.handle);
+}
+
+BufferHandle DuckngaIndexStorage::PinBlockForWrite(Block &block) {
+	if (block.dirty) {
 		return buffer_manager.Pin(block.handle);
 	}
-	// DuckDB can evict the block to a temporary file while it isn't
-	// pinned.
+	// On-disk blocks aren't changed. So changes are written to a new
+	// transient block. DuckDB can evict it to a temporary file while
+	// it isn't pinned.
 	auto handle = buffer_manager.Allocate(MEMORY_TAG, &block_manager, false);
-	memset(handle.GetDataMutable(), 0, block_manager.GetBlockSize());
+	if (block.handle || block.block_id != INVALID_BLOCK) {
+		auto source = PinBlock(block);
+		memcpy(handle.GetDataMutable(), source.Ptr(), block_manager.GetBlockSize());
+	} else {
+		memset(handle.GetDataMutable(), 0, block_manager.GetBlockSize());
+	}
 	block.handle = handle.GetBlockHandle();
+	block.dirty = true;
 	return handle;
 }
 
