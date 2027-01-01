@@ -33,11 +33,14 @@
 #include "duckdb/main/extension/extension_loader.hpp"
 #include "duckdb/main/settings.hpp"
 #include "duckdb/optimizer/optimizer_extension.hpp"
+#include "duckdb/planner/column_binding_map.hpp"
+#include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
+#include "duckdb/planner/logical_operator_visitor.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/table_filter_set.hpp"
 #include "duckdb/storage/data_table.hpp"
@@ -57,6 +60,7 @@ namespace duckdb {
 namespace {
 
 constexpr const char *SCAN_FUNCTION_NAME = "ducknga_scan";
+constexpr const char *SNIPPET_HTML_FUNCTION_NAME = "ducknga_snippet_html";
 
 //! A scan of a table with ducknga_query()/ducknga_match() by a DUCKNGA
 //! index. The index searches the committed rows. The rows in the
@@ -801,11 +805,107 @@ void DuckngaOptimize(OptimizerExtensionInput &input, unique_ptr<LogicalOperator>
 	DuckngaOptimizeRecursive(input.context, plan);
 }
 
+//===--------------------------------------------------------------------===//
+// Before DuckDB's optimizers
+//===--------------------------------------------------------------------===//
+
+//! A column of a table scan.
+struct ScanColumn {
+	reference<LogicalGet> get;
+	reference<DuckTableEntry> table;
+	LogicalIndex column;
+};
+
+struct PreOptimizeState {
+	ClientContext &context;
+	//! The columns of table scans by their bindings.
+	column_binding_map_t<ScanColumn> scan_columns;
+};
+
+void CollectScanColumns(PreOptimizeState &state, LogicalOperator &op) {
+	for (auto &child : op.children) {
+		CollectScanColumns(state, *child);
+	}
+	if (op.type != LogicalOperatorType::LOGICAL_GET) {
+		return;
+	}
+	auto &get = op.Cast<LogicalGet>();
+	if (get.function.GetName().GetIdentifierName() != "seq_scan") {
+		return;
+	}
+	auto table = get.GetTable();
+	if (!table || !table->IsDuckTable()) {
+		return;
+	}
+	auto &column_ids = get.GetColumnIds();
+	for (idx_t i = 0; i < column_ids.size(); i++) {
+		auto &column_index = column_ids[i];
+		if (column_index.IsVirtualColumn() || column_index.HasChildren()) {
+			continue;
+		}
+		state.scan_columns.emplace(ColumnBinding(get.table_index, ProjectionIndex(i)),
+		                           ScanColumn {get, table->Cast<DuckTableEntry>(), column_index.ToLogical()});
+	}
+}
+
+//! Uses the options of the DUCKNGA index for search and snippet
+//! functions without options.
+void ApplyIndexOptions(PreOptimizeState &state, Expression &expression) {
+	ExpressionIterator::EnumerateChildren(expression, [&](Expression &child) { ApplyIndexOptions(state, child); });
+	if (expression.GetExpressionClass() != ExpressionClass::BOUND_FUNCTION) {
+		return;
+	}
+	auto &function = expression.Cast<BoundFunctionExpression>();
+	if (!IsSearchFunction(function) &&
+	    function.Function().GetName().GetIdentifierName() != SNIPPET_HTML_FUNCTION_NAME) {
+		return;
+	}
+	auto &arguments = function.GetChildren();
+	if (arguments.empty() || arguments[0]->GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF ||
+	    !function.BindInfo()) {
+		return;
+	}
+	auto &column_ref = arguments[0]->Cast<BoundColumnRefExpression>();
+	if (column_ref.Depth() != 0) {
+		return;
+	}
+	auto it = state.scan_columns.find(column_ref.Binding());
+	if (it == state.scan_columns.end()) {
+		return;
+	}
+	auto &bind_info = function.BindInfoMutable()->Cast<DuckngaQueryBindData>();
+	if (bind_info.options_are_specified) {
+		return;
+	}
+	auto &scan_column = it->second;
+	auto entry = FindColumnIndex(state.context, scan_column.table.get(), scan_column.column);
+	if (!entry) {
+		return;
+	}
+	auto index = entry->GetReadHandle<DuckngaIndex>();
+	bind_info.options = index->GetOptions();
+}
+
+void ApplyIndexOptionsRecursive(PreOptimizeState &state, LogicalOperator &op) {
+	for (auto &child : op.children) {
+		ApplyIndexOptionsRecursive(state, *child);
+	}
+	LogicalOperatorVisitor::EnumerateExpressions(
+	    op, [&](unique_ptr<Expression> *child) { ApplyIndexOptions(state, **child); });
+}
+
+void DuckngaPreOptimize(OptimizerExtensionInput &input, unique_ptr<LogicalOperator> &plan) {
+	PreOptimizeState state {input.context};
+	CollectScanColumns(state, *plan);
+	ApplyIndexOptionsRecursive(state, *plan);
+}
+
 } // namespace
 
 void RegisterDuckngaIndexScan(ExtensionLoader &loader) {
 	loader.RegisterFunction(GetDuckngaScanFunction());
 	OptimizerExtension optimizer;
+	optimizer.pre_optimize_function = DuckngaPreOptimize;
 	optimizer.optimize_function = DuckngaOptimize;
 	OptimizerExtension::Register(loader.GetDatabaseInstance().config, std::move(optimizer));
 }

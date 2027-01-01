@@ -54,8 +54,9 @@ grn_snip_mapping *const MAPPING = GRN_SNIP_MAPPING_HTML_ESCAPE;
 
 struct DuckngaSnippetHTMLBindData : public DuckngaQueryBindData {
 	DuckngaSnippetHTMLBindData(const DuckngaQueryBindData &query_data, uint32_t width_p, uint32_t max_n_results_p)
-	    : DuckngaQueryBindData(query_data.query_is_null, query_data.query, query_data.options), width(width_p),
-	      max_n_results(max_n_results_p) {
+	    : DuckngaQueryBindData(query_data.query_is_null, query_data.query, query_data.options,
+	                           query_data.options_are_specified),
+	      width(width_p), max_n_results(max_n_results_p) {
 	}
 
 	unique_ptr<FunctionData> Copy() const override {

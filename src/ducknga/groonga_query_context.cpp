@@ -37,8 +37,9 @@ constexpr grn_column_flags INDEX_FLAGS = GRN_OBJ_COLUMN_INDEX | GRN_OBJ_WITH_POS
 constexpr grn_expr_flags QUERY_FLAGS = GRN_EXPR_SYNTAX_QUERY | GRN_EXPR_ALLOW_PRAGMA;
 // NOLINTEND(bugprone-signed-bitwise,hicpp-signed-bitwise)
 
-//! Returns the string option or an empty string if it's NULL.
-string BindStringOption(BindScalarFunctionInput &input, const char *name, const char *function_name) {
+//! Returns the string option or an empty string if it's NULL. specified
+//! is set to true if it's not NULL.
+string BindStringOption(BindScalarFunctionInput &input, const char *name, const char *function_name, bool &specified) {
 	auto value = input.TryGetConstant(Identifier(name));
 	if (!value) {
 		throw BinderException("%s: %s must be a constant", function_name, name);
@@ -46,6 +47,7 @@ string BindStringOption(BindScalarFunctionInput &input, const char *name, const 
 	if (value->IsNull()) {
 		return string();
 	}
+	specified = true;
 	return StringValue::Get(*value);
 }
 
@@ -79,17 +81,20 @@ GroongaContext DuckngaOpenGroongaContext(const char *tag) {
 	return ctx;
 }
 
-DuckngaQueryBindData::DuckngaQueryBindData(bool query_is_null_p, string query_p, DuckngaTextOptions options_p)
-    : query_is_null(query_is_null_p), query(std::move(query_p)), options(std::move(options_p)) {
+DuckngaQueryBindData::DuckngaQueryBindData(bool query_is_null_p, string query_p, DuckngaTextOptions options_p,
+                                           bool options_are_specified_p)
+    : query_is_null(query_is_null_p), query(std::move(query_p)), options(std::move(options_p)),
+      options_are_specified(options_are_specified_p) {
 }
 
 unique_ptr<FunctionData> DuckngaQueryBindData::Copy() const {
-	return make_uniq<DuckngaQueryBindData>(query_is_null, query, options);
+	return make_uniq<DuckngaQueryBindData>(query_is_null, query, options, options_are_specified);
 }
 
 bool DuckngaQueryBindData::Equals(const FunctionData &other_p) const {
 	auto &other = other_p.Cast<DuckngaQueryBindData>();
-	return query_is_null == other.query_is_null && query == other.query && options == other.options;
+	return query_is_null == other.query_is_null && query == other.query && options == other.options &&
+	       options_are_specified == other.options_are_specified;
 }
 
 unique_ptr<DuckngaQueryBindData> DuckngaBindQuery(BindScalarFunctionInput &input, idx_t index,
@@ -103,21 +108,23 @@ unique_ptr<DuckngaQueryBindData> DuckngaBindQuery(BindScalarFunctionInput &input
 		throw BinderException("%s: query must be a constant", function_name);
 	}
 	DuckngaTextOptions options;
+	bool options_are_specified = false;
 	for (auto &argument_name : input.GetBoundFunction().GetNamedArguments()) {
 		if (argument_name == Identifier(DUCKNGA_TOKENIZER_OPTION)) {
-			options.tokenizer = BindStringOption(input, DUCKNGA_TOKENIZER_OPTION, function_name);
+			options.tokenizer = BindStringOption(input, DUCKNGA_TOKENIZER_OPTION, function_name, options_are_specified);
 		} else if (argument_name == Identifier(DUCKNGA_NORMALIZER_OPTION)) {
-			options.normalizer = BindStringOption(input, DUCKNGA_NORMALIZER_OPTION, function_name);
+			options.normalizer =
+			    BindStringOption(input, DUCKNGA_NORMALIZER_OPTION, function_name, options_are_specified);
 		}
 	}
 	if (query->IsNull()) {
-		return make_uniq<DuckngaQueryBindData>(true, string(), std::move(options));
+		return make_uniq<DuckngaQueryBindData>(true, string(), std::move(options), options_are_specified);
 	}
 	auto query_string = StringValue::Get(*query);
 	if (keyword) {
 		query_string = DuckngaKeywordToQuery(query_string);
 	}
-	return make_uniq<DuckngaQueryBindData>(false, std::move(query_string), std::move(options));
+	return make_uniq<DuckngaQueryBindData>(false, std::move(query_string), std::move(options), options_are_specified);
 }
 
 string DuckngaKeywordToQuery(const string &keyword) {

@@ -1,0 +1,100 @@
+# name: test/sql/ducknga_index_scan_options.test
+# description: DUCKNGA index scan uses the options of the index
+# group: [sql]
+
+# Copyright (C) 2027  Sutou Kouhei <kou@clear-code.com>
+#
+# This library is free software; you can redistribute it and/or
+# modify it under the terms of the GNU Lesser General Public
+# License as published by the Free Software Foundation; either
+# version 2.1 of the License, or (at your option) any later version.
+#
+# This library is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+# Lesser General Public License for more details.
+#
+# You should have received a copy of the GNU Lesser General Public
+# License along with this library; if not, write to the Free Software
+# Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301  USA
+
+require ducknga
+
+# The options of the index are used for ducknga_query(),
+# ducknga_match() and ducknga_snippet_html() without options for the
+# column. They are also used for the rows in the current transaction
+# and for conditions that the index can't evaluate.
+statement ok
+CREATE TABLE products (id INTEGER, name VARCHAR);
+
+statement ok
+INSERT INTO products VALUES (1, 'groonga'), (2, 'pgroonga'), (3, 'mroonga'), (4, 'ruby');
+
+statement ok
+CREATE INDEX products_name ON products USING DUCKNGA (name)
+WITH (tokenizer = 'TokenBigramSplitSymbolAlpha');
+
+query I
+SELECT id FROM products WHERE ducknga_query(name, 'roon') ORDER BY id;
+----
+1
+2
+3
+
+query II
+EXPLAIN SELECT id FROM products WHERE ducknga_query(name, 'roon');
+----
+physical_plan	<REGEX>:.*Ducknga Scan.*DUCKNGA Index: products_name.*
+
+query I
+SELECT id FROM products WHERE ducknga_match(name, 'pgro') ORDER BY id;
+----
+2
+
+query I
+SELECT id FROM products WHERE ducknga_query(name, 'roon') OR id = 4 ORDER BY id;
+----
+1
+2
+3
+4
+
+query I
+SELECT ducknga_snippet_html(name, 'roon') FROM products WHERE id = 1;
+----
+[g<mark>roon</mark>ga]
+
+# Explicit options that are different from the index's options don't
+# use the index.
+query I
+SELECT id FROM products WHERE ducknga_query(name, 'roon', tokenizer := 'TokenNgram') ORDER BY id;
+----
+
+query II
+EXPLAIN SELECT id FROM products WHERE ducknga_query(name, 'roon', tokenizer := 'TokenNgram');
+----
+physical_plan	<!REGEX>:.*Ducknga Scan.*
+
+query I
+SELECT id FROM products WHERE ducknga_query(name, 'roon', tokenizer := 'TokenBigramSplitSymbolAlpha') ORDER BY id;
+----
+1
+2
+3
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO products VALUES (5, 'rroonga');
+
+query I
+SELECT id FROM products WHERE ducknga_query(name, 'roon') ORDER BY id;
+----
+1
+2
+3
+5
+
+statement ok
+ROLLBACK

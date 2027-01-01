@@ -57,7 +57,8 @@ struct DuckngaTextOptions {
 
 //! The bind data of a function that takes a query as a constant.
 struct DuckngaQueryBindData : public FunctionData {
-	DuckngaQueryBindData(bool query_is_null_p, string query_p, DuckngaTextOptions options_p);
+	DuckngaQueryBindData(bool query_is_null_p, string query_p, DuckngaTextOptions options_p,
+	                     bool options_are_specified_p);
 
 	unique_ptr<FunctionData> Copy() const override;
 	bool Equals(const FunctionData &other_p) const override;
@@ -67,6 +68,9 @@ struct DuckngaQueryBindData : public FunctionData {
 	//! query.
 	string query;
 	DuckngaTextOptions options;
+	//! Whether options are specified by the caller. If not, the options
+	//! of the DUCKNGA index for the text column are used.
+	bool options_are_specified;
 };
 
 //! Binds the query argument at index and the tokenizer and normalizer
