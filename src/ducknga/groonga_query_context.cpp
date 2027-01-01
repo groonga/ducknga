@@ -60,7 +60,7 @@ bool DuckngaQueryBindData::Equals(const FunctionData &other_p) const {
 }
 
 unique_ptr<FunctionData> DuckngaBindConstantQuery(BindScalarFunctionInput &input, idx_t index,
-                                                  const char *function_name) {
+                                                  const char *function_name, bool keyword) {
 	// A prepared statement parameter is bound again with its value.
 	if (input.GetArguments()[index]->HasParameter()) {
 		throw ParameterNotResolvedException();
@@ -72,7 +72,26 @@ unique_ptr<FunctionData> DuckngaBindConstantQuery(BindScalarFunctionInput &input
 	if (query->IsNull()) {
 		return make_uniq<DuckngaQueryBindData>(true, string());
 	}
-	return make_uniq<DuckngaQueryBindData>(false, StringValue::Get(*query));
+	auto query_string = StringValue::Get(*query);
+	if (keyword) {
+		query_string = DuckngaKeywordToQuery(query_string);
+	}
+	return make_uniq<DuckngaQueryBindData>(false, std::move(query_string));
+}
+
+string DuckngaKeywordToQuery(const string &keyword) {
+	if (DuckngaIsBlankQuery(keyword)) {
+		return string();
+	}
+	string query = "\"";
+	for (auto c : keyword) {
+		if (c == '"' || c == '\\') {
+			query += '\\';
+		}
+		query += c;
+	}
+	query += '"';
+	return query;
 }
 
 bool DuckngaIsBlankQuery(const string &query) {

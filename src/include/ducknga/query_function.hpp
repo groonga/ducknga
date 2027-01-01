@@ -1,5 +1,5 @@
 /*
-  Copyright (C) 2026  Sutou Kouhei <kou@clear-code.com>
+  Copyright (C) 2026-2027  Sutou Kouhei <kou@clear-code.com>
 
   This library is free software; you can redistribute it and/or
   modify it under the terms of the GNU Lesser General Public
@@ -22,6 +22,10 @@
 
 namespace duckdb {
 
+constexpr const char *DUCKNGA_QUERY_FUNCTION_NAME = "ducknga_query";
+constexpr const char *DUCKNGA_MATCH_FUNCTION_NAME = "ducknga_match";
+
+//! Registers ducknga_query() and ducknga_match().
 void RegisterDuckngaQueryFunction(ExtensionLoader &loader);
 
 } // namespace duckdb

@@ -37,13 +37,21 @@ struct DuckngaQueryBindData : public FunctionData {
 	bool Equals(const FunctionData &other_p) const override;
 
 	bool query_is_null;
+	//! A query in Groonga's query syntax. A keyword is converted to a
+	//! query.
 	string query;
 };
 
 //! Binds the query argument at index. The query must be a constant. A
-//! prepared statement parameter is bound again with its value.
+//! prepared statement parameter is bound again with its value. If
+//! keyword is true, the argument is a keyword and it's converted to a
+//! query.
 unique_ptr<FunctionData> DuckngaBindConstantQuery(BindScalarFunctionInput &input, idx_t index,
-                                                  const char *function_name);
+                                                  const char *function_name, bool keyword = false);
+
+//! Converts a keyword to a phrase query. Query syntax in keyword isn't
+//! used.
+string DuckngaKeywordToQuery(const string &keyword);
 
 //! Whether query has only white spaces. Groonga's query syntax rejects
 //! it. A blank query matches nothing.

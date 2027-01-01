@@ -32,14 +32,12 @@ namespace duckdb {
 
 namespace {
 
-constexpr const char *FUNCTION_NAME = "ducknga_query";
-
 //! The texts in a chunk are indexed into the temporary database of the
 //! thread and searched by the query. A blank query matches nothing.
 class DuckngaQueryLocalState : public FunctionLocalState {
 public:
-	explicit DuckngaQueryLocalState(const string &query)
-	    : blank_query(DuckngaIsBlankQuery(query)), query_context(FUNCTION_NAME), ctx(query_context.Context()),
+	DuckngaQueryLocalState(const char *function_name, const string &query)
+	    : blank_query(DuckngaIsBlankQuery(query)), query_context(function_name), ctx(query_context.Context()),
 	      text(ctx) {
 		if (!blank_query) {
 			query_context.ParseQuery(query);
@@ -109,7 +107,11 @@ private:
 };
 
 unique_ptr<FunctionData> DuckngaQueryBind(BindScalarFunctionInput &input) {
-	return DuckngaBindConstantQuery(input, 1, FUNCTION_NAME);
+	return DuckngaBindConstantQuery(input, 1, DUCKNGA_QUERY_FUNCTION_NAME);
+}
+
+unique_ptr<FunctionData> DuckngaMatchBind(BindScalarFunctionInput &input) {
+	return DuckngaBindConstantQuery(input, 1, DUCKNGA_MATCH_FUNCTION_NAME, true);
 }
 
 unique_ptr<FunctionLocalState> DuckngaQueryInitLocalState(ExpressionState &state, const BoundFunctionExpression &expr,
@@ -118,7 +120,10 @@ unique_ptr<FunctionLocalState> DuckngaQueryInitLocalState(ExpressionState &state
 	if (info.query_is_null) {
 		return nullptr;
 	}
-	return make_uniq<DuckngaQueryLocalState>(info.query);
+	auto function_name = expr.Function().GetName().GetIdentifierName() == DUCKNGA_MATCH_FUNCTION_NAME
+	                         ? DUCKNGA_MATCH_FUNCTION_NAME
+	                         : DUCKNGA_QUERY_FUNCTION_NAME;
+	return make_uniq<DuckngaQueryLocalState>(function_name, info.query);
 }
 
 void DuckngaQueryFunction(DataChunk &args, ExpressionState &state, Vector &result) {
@@ -136,8 +141,11 @@ void DuckngaQueryFunction(DataChunk &args, ExpressionState &state, Vector &resul
 } // namespace
 
 void RegisterDuckngaQueryFunction(ExtensionLoader &loader) {
-	loader.RegisterFunction(ScalarFunction(FUNCTION_NAME, {LogicalType::VARCHAR, LogicalType::VARCHAR},
+	loader.RegisterFunction(ScalarFunction(DUCKNGA_QUERY_FUNCTION_NAME, {LogicalType::VARCHAR, LogicalType::VARCHAR},
 	                                       LogicalType::BOOLEAN, DuckngaQueryFunction, DuckngaQueryBind, nullptr,
+	                                       DuckngaQueryInitLocalState));
+	loader.RegisterFunction(ScalarFunction(DUCKNGA_MATCH_FUNCTION_NAME, {LogicalType::VARCHAR, LogicalType::VARCHAR},
+	                                       LogicalType::BOOLEAN, DuckngaQueryFunction, DuckngaMatchBind, nullptr,
 	                                       DuckngaQueryInitLocalState));
 }
 

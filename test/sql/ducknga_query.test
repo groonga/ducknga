@@ -135,3 +135,42 @@ EXECUTE search('timeout');
 query I
 EXECUTE search('');
 ----
+
+# ducknga_match() searches a keyword as a phrase. Query syntax isn't
+# used.
+query IIII
+SELECT ducknga_match('サーバー障害が発生しました', '障害が発生'),
+       ducknga_match('障害 発生', '障害が発生'),
+       ducknga_match('a OR b', 'a OR b'),
+       ducknga_match('say "hello"', '"hello"');
+----
+true	false	true	true
+
+query II
+SELECT ducknga_match('a b', 'b OR c'), ducknga_match('a\b', 'a\b');
+----
+false	true
+
+query III
+SELECT ducknga_match(NULL, '障害'), ducknga_match('障害', NULL), ducknga_match('障害', ' ');
+----
+NULL	NULL	false
+
+query I
+SELECT id FROM logs WHERE ducknga_match(content, '接続タイムアウト') ORDER BY id;
+----
+3
+
+statement error
+SELECT ducknga_match(content, content) FROM logs;
+----
+<REGEX>:Binder Error: ducknga_match: query must be a constant.*
+
+statement ok
+PREPARE match AS SELECT id FROM logs WHERE ducknga_match(content, ?) ORDER BY id;
+
+query I
+EXECUTE match('タイムアウト');
+----
+2
+3
