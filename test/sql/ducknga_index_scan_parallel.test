@@ -34,7 +34,7 @@ CREATE INDEX parallel_content ON parallel USING DUCKNGA (content);
 foreach query hit 123456 1234
 
 statement ok
-CREATE OR REPLACE TABLE result AS SELECT i FROM parallel WHERE ducknga_query(content, '${query}');
+CREATE OR REPLACE TABLE result AS SELECT i FROM parallel WHERE ducknga_query(content, '{query}');
 
 query I
 SELECT count(*) FROM (SELECT i, lag(i) OVER (ORDER BY rowid) AS previous FROM result) WHERE previous > i;

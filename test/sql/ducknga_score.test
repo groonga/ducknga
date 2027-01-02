@@ -41,20 +41,20 @@ CREATE INDEX logs_content ON logs USING DUCKNGA (content);
 foreach table logs logs_without_index
 
 query II
-SELECT id, ducknga_score() AS score FROM ${table} WHERE ducknga_query(content, '障害') ORDER BY score DESC, id;
+SELECT id, ducknga_score() AS score FROM {table} WHERE ducknga_query(content, '障害') ORDER BY score DESC, id;
 ----
 1	3.0
 5	2.0
 2	1.0
 
 query II
-SELECT id, ducknga_score() FROM ${table} WHERE ducknga_match(content, '障害が発生') ORDER BY id;
+SELECT id, ducknga_score() FROM {table} WHERE ducknga_match(content, '障害が発生') ORDER BY id;
 ----
 1	1.0
 2	1.0
 
 query II
-SELECT id, ducknga_score() FROM ${table}
+SELECT id, ducknga_score() FROM {table}
 WHERE ducknga_query(content, '障害') AND ducknga_query(content, '発生')
 ORDER BY id;
 ----
@@ -62,24 +62,24 @@ ORDER BY id;
 2	2.0
 
 query I
-SELECT id FROM ${table} WHERE ducknga_query(content, '障害') ORDER BY ducknga_score() DESC LIMIT 1;
+SELECT id FROM {table} WHERE ducknga_query(content, '障害') ORDER BY ducknga_score() DESC LIMIT 1;
 ----
 1
 
 query I
-SELECT id FROM ${table} WHERE ducknga_query(content, '障害') AND ducknga_score() >= 2 ORDER BY id;
+SELECT id FROM {table} WHERE ducknga_query(content, '障害') AND ducknga_score() >= 2 ORDER BY id;
 ----
 1
 5
 
 query II
-SELECT level, sum(ducknga_score()) FROM ${table} WHERE ducknga_query(content, '障害') GROUP BY level ORDER BY level;
+SELECT level, sum(ducknga_score()) FROM {table} WHERE ducknga_query(content, '障害') GROUP BY level ORDER BY level;
 ----
 error	4.0
 warn	2.0
 
 query II
-SELECT id, rank() OVER (ORDER BY ducknga_score() DESC) FROM ${table} WHERE ducknga_query(content, '障害') ORDER BY id;
+SELECT id, rank() OVER (ORDER BY ducknga_score() DESC) FROM {table} WHERE ducknga_query(content, '障害') ORDER BY id;
 ----
 1	1
 2	3
@@ -87,7 +87,7 @@ SELECT id, rank() OVER (ORDER BY ducknga_score() DESC) FROM ${table} WHERE duckn
 
 query III
 SELECT id, ducknga_score(), ducknga_snippet_html(content, '障害')
-FROM ${table}
+FROM {table}
 WHERE ducknga_query(content, '障害') AND level = 'error'
 ORDER BY id;
 ----
@@ -99,13 +99,13 @@ statement ok
 BEGIN
 
 statement ok
-INSERT INTO ${table} VALUES (6, '障害障害障害障害', 'error');
+INSERT INTO {table} VALUES (6, '障害障害障害障害', 'error');
 
 statement ok
-DELETE FROM ${table} WHERE id = 1;
+DELETE FROM {table} WHERE id = 1;
 
 query II
-SELECT id, ducknga_score() FROM ${table} WHERE ducknga_query(content, '障害') ORDER BY id;
+SELECT id, ducknga_score() FROM {table} WHERE ducknga_query(content, '障害') ORDER BY id;
 ----
 2	1.0
 5	2.0
@@ -141,17 +141,17 @@ CREATE INDEX many_content ON many USING DUCKNGA (content);
 foreach table many many_without_index
 
 query III
-SELECT count(*), sum(ducknga_score()), max(ducknga_score()) FROM ${table} WHERE ducknga_query(content, '障害');
+SELECT count(*), sum(ducknga_score()), max(ducknga_score()) FROM {table} WHERE ducknga_query(content, '障害');
 ----
 8000	20000.0	4.0
 
 query II
-SELECT count(*), sum(ducknga_score()) FROM ${table} WHERE ducknga_query(content, '障害') AND i < 1000;
+SELECT count(*), sum(ducknga_score()) FROM {table} WHERE ducknga_query(content, '障害') AND i < 1000;
 ----
 800	2000.0
 
 query II
-SELECT i, ducknga_score() FROM ${table} WHERE ducknga_query(content, '9999');
+SELECT i, ducknga_score() FROM {table} WHERE ducknga_query(content, '9999');
 ----
 9999	1.0
 

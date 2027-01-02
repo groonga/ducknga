@@ -20,6 +20,7 @@
 
 #include "ducknga/index.hpp"
 
+#include "duckdb/function/table_function_input.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/catalog/catalog_entry/index_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"

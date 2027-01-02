@@ -18,6 +18,7 @@
 
 #include "ducknga/index.hpp"
 
+#include "duckdb/common/exception/binder_exception.hpp"
 #include "duckdb/catalog/catalog_entry/duck_table_entry.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/string_util.hpp"
@@ -357,7 +358,7 @@ unique_ptr<BoundIndex> DuckngaIndex::CreateEmptyCopy(IndexConstraintType constra
 	                               copy_options, IndexStorageInfo(), true);
 }
 
-ErrorData DuckngaIndex::MergeCheckpointDelta(IndexDeltaType type, BoundIndex &delta_index) {
+ErrorData DuckngaIndex::MergeDelta(IndexDeltaType type, BoundIndex &delta_index, IndexAppendMode append_mode) {
 	try {
 		auto &delta = delta_index.Cast<DuckngaIndex>();
 		// The rows in row ID order.
@@ -373,13 +374,13 @@ ErrorData DuckngaIndex::MergeCheckpointDelta(IndexDeltaType type, BoundIndex &de
 		lock_guard<mutex> guard(groonga_lock);
 		EnsureGroongaDatabaseLocked();
 		switch (type) {
-		case IndexDeltaType::ADDED_DATA_DURING_CHECKPOINT:
+		case IndexDeltaType::ADDED_DATA:
 			ApplyPendingDeletesLocked();
 			for (auto &record : records) {
 				AddRecordLocked(record.first, string_t(record.second));
 			}
 			break;
-		case IndexDeltaType::REMOVED_DATA_DURING_CHECKPOINT:
+		case IndexDeltaType::REMOVED_DATA:
 			for (auto &record : records) {
 				AddPendingDeleteLocked(record.first, string_t(record.second));
 			}
@@ -425,19 +426,19 @@ void DuckngaIndex::DisownStorage(IndexLock &lock) {
 	storage->DisownBlocks();
 }
 
-IndexStorageInfo DuckngaIndex::SerializeToDisk(QueryContext context, const case_insensitive_map_t<Value> &options) {
+IndexCheckpointResult DuckngaIndex::Checkpoint(PartialBlockManager &partial_block_manager, StorageVersion version) {
 	IndexLock index_lock(*this);
 	lock_guard<mutex> guard(groonga_lock);
 	FlushLocked();
-	storage->SerializeBlocks(context);
-	return CreateStorageInfo(options);
+	storage->SerializeBlocks();
+	return {make_shared_ptr<IndexStorageInfo>(CreateStorageInfo()), nullptr};
 }
 
-IndexStorageInfo DuckngaIndex::SerializeToWAL(const case_insensitive_map_t<Value> &options) {
+IndexStorageInfo DuckngaIndex::SerializeToWAL(StorageVersion storage_version) {
 	lock_guard<mutex> guard(groonga_lock);
 	FlushLocked();
 	auto buffers = storage->InitSerializationToWAL();
-	auto info = CreateStorageInfo(options);
+	auto info = CreateStorageInfo();
 	info.buffers.push_back(std::move(buffers));
 	return info;
 }
@@ -550,10 +551,9 @@ void DuckngaIndex::FlushLocked() {
 	CheckError("flush");
 }
 
-IndexStorageInfo DuckngaIndex::CreateStorageInfo(const case_insensitive_map_t<Value> &options) {
+IndexStorageInfo DuckngaIndex::CreateStorageInfo() {
 	IndexStorageInfo info(name);
 	info.root = 0;
-	info.options = options;
 	storage->FillInfo(info);
 	return info;
 }

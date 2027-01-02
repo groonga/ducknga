@@ -22,6 +22,8 @@
 #include "ducknga/index.hpp"
 #include "ducknga/query_function.hpp"
 
+#include "duckdb/common/exception/binder_exception.hpp"
+#include "duckdb/function/table_function_input.hpp"
 #include "duckdb/catalog/catalog_entry/duck_table_entry.hpp"
 #include "duckdb/catalog/dependency_list.hpp"
 #include "duckdb/common/storage_compatibility.hpp"
@@ -104,7 +106,7 @@ public:
 	}
 
 	bool HasIndex() const {
-		return !index_name.GetIdentifierName().empty();
+		return !index_name.empty();
 	}
 
 	DuckTableEntry &table;
@@ -139,7 +141,7 @@ enum class DuckngaScanMode : uint8_t {
 class DuckngaScanGlobalState : public GlobalTableFunctionState {
 public:
 	//! Row IDs must not be moved by vacuum until the scan finishes.
-	unique_ptr<StorageLockKey> vacuum_lock;
+	StorageLockKey vacuum_lock;
 	DuckngaScanMode mode = DuckngaScanMode::SEARCH;
 	//! The matched committed row IDs in ascending order and their scores.
 	vector<row_t> row_ids;
@@ -185,6 +187,9 @@ public:
 
 class DuckngaScanLocalState : public LocalTableFunctionState {
 public:
+	explicit DuckngaScanLocalState(ClientContext &context) : fetch_state(context) {
+	}
+
 	bool committed_done = false;
 	bool local_done = false;
 	idx_t batch_index = 0;
@@ -252,7 +257,7 @@ LogicalType GetColumnType(DuckTableEntry &table, const ColumnIndex &column_index
 bool SearchIndex(const IndexReadHandle<DuckngaIndex> &index, const string &query, vector<row_t> &row_ids,
                  vector<double> *scores, const DuckngaSearchLimit &limit) {
 	auto truncated = index->Search(query, row_ids, scores, limit);
-	for (auto type : {IndexDeltaType::DELETED_ROWS_IN_USE, IndexDeltaType::ADDED_DATA_DURING_CHECKPOINT}) {
+	for (auto type : {IndexDeltaType::DELETED_ROWS_IN_USE, IndexDeltaType::ADDED_DATA}) {
 		auto delta = index.FindDelta(type);
 		if (!delta) {
 			continue;
@@ -296,7 +301,7 @@ idx_t CountVisibleRows(ClientContext &context, DuckTransaction &transaction, Dat
 	column_ids.emplace_back(COLUMN_IDENTIFIER_ROW_ID);
 	DataChunk chunk;
 	chunk.Initialize(context, {LogicalType::ROW_TYPE});
-	ColumnFetchState fetch_state;
+	ColumnFetchState fetch_state(context);
 	idx_t n_visible = 0;
 	for (idx_t start = 0; start < row_ids.size(); start += STANDARD_VECTOR_SIZE) {
 		auto count = MinValue<idx_t>(row_ids.size() - start, STANDARD_VECTOR_SIZE);
@@ -495,7 +500,7 @@ unique_ptr<LocalTableFunctionState> DuckngaScanInitLocal(ExecutionContext &conte
 	auto &state = global_state->Cast<DuckngaScanGlobalState>();
 	auto &bind_data = input.bind_data->Cast<DuckngaScanBindData>();
 	auto &storage = bind_data.table.GetStorage();
-	auto local_state = make_uniq<DuckngaScanLocalState>();
+	auto local_state = make_uniq<DuckngaScanLocalState>(context.client);
 	local_state->committed_scan_state.Initialize(state.committed_column_ids, context.client, nullptr);
 	local_state->committed_chunk.Initialize(context.client, state.committed_types);
 	local_state->local_scan_state.Initialize(state.search_column_ids, context.client, nullptr);
@@ -1027,7 +1032,7 @@ bool TryRewrite(ClientContext &context, LogicalGet &get, const column_binding_se
 		if (!use_index && !needs_score) {
 			return false;
 		}
-		for (auto filter_entry : get.table_filters) {
+		for (auto &filter_entry : get.table_filters.ColumnFilters()) {
 			auto &column_index = get.GetColumnIndex(filter_entry.GetIndex());
 			if (column_index.IsVirtualColumn() || column_index.HasChildren()) {
 				continue;
@@ -1037,9 +1042,6 @@ bool TryRewrite(ClientContext &context, LogicalGet &get, const column_binding_se
 				continue;
 			}
 			auto &filter = table_filter.Cast<ExpressionFilter>();
-			if (!filter.column_indexes.empty()) {
-				continue;
-			}
 			Identifier index_name;
 			DuckngaTextOptions options;
 			if (use_index) {
@@ -1169,7 +1171,7 @@ void PushDownLimit(unique_ptr<LogicalOperator> &op) {
 	if (!get || limit.limit == 0) {
 		return;
 	}
-	auto &bind_data = get->bind_data->Cast<DuckngaScanBindData>();
+	auto &bind_data = get->bind_data.write().Cast<DuckngaScanBindData>();
 	if (bind_data.limit.order != DuckngaSearchOrder::NONE) {
 		return;
 	}
@@ -1269,7 +1271,7 @@ void ApplyIndexOptions(PreOptimizeState &state, Expression &expression) {
 			gets.push_back(scan_column.get);
 		}
 	}
-	auto &bind_info = function.BindInfoMutable()->Cast<DuckngaQueryBindData>();
+	auto &bind_info = function.BindInfoMutable().write().Cast<DuckngaQueryBindData>();
 	if (bind_info.options_are_specified) {
 		return;
 	}

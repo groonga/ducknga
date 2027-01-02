@@ -11,27 +11,26 @@ notices are embedded in the extension and available by
 | groonga | 16.1.8-67-gee481574b | LGPL-2.1-or-later | [groonga.txt](groonga.txt) | Full text search engine |
 | onigmo | 6.1.1-3-g6b2f059 | BSD-2-Clause | [onigmo.txt](onigmo.txt) | Regular expression library bundled with Groonga |
 | msgpack-c | 6.1.0 | BSL-1.0 | [msgpack-c.txt](msgpack-c.txt) | MessagePack library bundled with Groonga |
-| duckdb | 2.0.1 | MIT | [duckdb.txt](duckdb.txt) | DuckDB itself is linked into loadable extensions |
+| duckdb | 2.0.0-12346-gcab8beba775 | MIT | [duckdb.txt](duckdb.txt) | DuckDB itself is linked into loadable extensions |
 | unicode | - | Unicode-3.0 | [unicode.txt](unicode.txt) | Unicode data used for Groonga's NFKC tables (lib/nfkc*.c, via ICU) and Onigmo's case folding and property tables (enc/unicode/casefold.h and name2ctype.h, Unicode 9.0.0) |
 | whatwg-html | - | CC-BY-4.0 | [whatwg-html.txt](whatwg-html.txt) | Named character references in the HTML Standard used for Groonga's NormalizerHTML |
-| duckdb/concurrentqueue | - | BSD-2-Clause OR BSL-1.0 | [duckdb-concurrentqueue.txt](duckdb-concurrentqueue.txt) | Bundled with DuckDB 2.0.1 |
-| duckdb/fast_float | - | MIT | [duckdb-fast_float.txt](duckdb-fast_float.txt) | Bundled with DuckDB 2.0.1 |
-| duckdb/fastpforlib | - | Apache-2.0 | [duckdb-fastpforlib.txt](duckdb-fastpforlib.txt) | Bundled with DuckDB 2.0.1 |
-| duckdb/fmt | - | MIT | [duckdb-fmt.txt](duckdb-fmt.txt) | Bundled with DuckDB 2.0.1 |
-| duckdb/fsst | - | MIT | [duckdb-fsst.txt](duckdb-fsst.txt) | Bundled with DuckDB 2.0.1 |
-| duckdb/httplib | - | MIT | [duckdb-httplib.txt](duckdb-httplib.txt) | Bundled with DuckDB 2.0.1 |
-| duckdb/hyperloglog | - | MIT | [duckdb-hyperloglog.txt](duckdb-hyperloglog.txt) | Bundled with DuckDB 2.0.1 |
-| duckdb/jaro_winkler | - | MIT | [duckdb-jaro_winkler.txt](duckdb-jaro_winkler.txt) | Bundled with DuckDB 2.0.1 |
-| duckdb/jemalloc | - | BSD-2-Clause | [duckdb-jemalloc.txt](duckdb-jemalloc.txt) | Bundled with DuckDB 2.0.1 |
-| duckdb/mbedtls | - | Apache-2.0 OR GPL-2.0-or-later | [duckdb-mbedtls.txt](duckdb-mbedtls.txt) | Bundled with DuckDB 2.0.1 |
-| duckdb/miniz | - | MIT | [duckdb-miniz.txt](duckdb-miniz.txt) | Bundled with DuckDB 2.0.1 |
-| duckdb/pcg | - | MIT | [duckdb-pcg.txt](duckdb-pcg.txt) | Bundled with DuckDB 2.0.1 |
-| duckdb/pdqsort | - | Zlib | [duckdb-pdqsort.txt](duckdb-pdqsort.txt) | Bundled with DuckDB 2.0.1 |
-| duckdb/re2 | - | BSD-3-Clause | [duckdb-re2.txt](duckdb-re2.txt) | Bundled with DuckDB 2.0.1 |
-| duckdb/ska_sort | - | BSL-1.0 | [duckdb-ska_sort.txt](duckdb-ska_sort.txt) | Bundled with DuckDB 2.0.1 |
-| duckdb/skiplist | - | MIT | [duckdb-skiplist.txt](duckdb-skiplist.txt) | Bundled with DuckDB 2.0.1 |
-| duckdb/tdigest | - | Apache-2.0 | [duckdb-tdigest.txt](duckdb-tdigest.txt) | Bundled with DuckDB 2.0.1 |
-| duckdb/utf8proc | - | MIT and the Unicode data license | [duckdb-utf8proc.txt](duckdb-utf8proc.txt) | Bundled with DuckDB 2.0.1 |
-| duckdb/vergesort | - | MIT | [duckdb-vergesort.txt](duckdb-vergesort.txt) | Bundled with DuckDB 2.0.1 |
-| duckdb/yyjson | - | MIT | [duckdb-yyjson.txt](duckdb-yyjson.txt) | Bundled with DuckDB 2.0.1 |
-| duckdb/zstd | - | BSD-3-Clause | [duckdb-zstd.txt](duckdb-zstd.txt) | Bundled with DuckDB 2.0.1 |
+| duckdb/concurrentqueue | - | BSD-2-Clause OR BSL-1.0 | [duckdb-concurrentqueue.txt](duckdb-concurrentqueue.txt) | Bundled with DuckDB 2.0.0-12346-gcab8beba775 |
+| duckdb/fast_float | - | MIT | [duckdb-fast_float.txt](duckdb-fast_float.txt) | Bundled with DuckDB 2.0.0-12346-gcab8beba775 |
+| duckdb/fastpforlib | - | Apache-2.0 | [duckdb-fastpforlib.txt](duckdb-fastpforlib.txt) | Bundled with DuckDB 2.0.0-12346-gcab8beba775 |
+| duckdb/fmt | - | MIT | [duckdb-fmt.txt](duckdb-fmt.txt) | Bundled with DuckDB 2.0.0-12346-gcab8beba775 |
+| duckdb/fsst | - | MIT | [duckdb-fsst.txt](duckdb-fsst.txt) | Bundled with DuckDB 2.0.0-12346-gcab8beba775 |
+| duckdb/httplib | - | MIT | [duckdb-httplib.txt](duckdb-httplib.txt) | Bundled with DuckDB 2.0.0-12346-gcab8beba775 |
+| duckdb/hyperloglog | - | MIT | [duckdb-hyperloglog.txt](duckdb-hyperloglog.txt) | Bundled with DuckDB 2.0.0-12346-gcab8beba775 |
+| duckdb/jaro_winkler | - | MIT | [duckdb-jaro_winkler.txt](duckdb-jaro_winkler.txt) | Bundled with DuckDB 2.0.0-12346-gcab8beba775 |
+| duckdb/jemalloc | - | BSD-2-Clause | [duckdb-jemalloc.txt](duckdb-jemalloc.txt) | Bundled with DuckDB 2.0.0-12346-gcab8beba775 |
+| duckdb/mbedtls | - | Apache-2.0 OR GPL-2.0-or-later | [duckdb-mbedtls.txt](duckdb-mbedtls.txt) | Bundled with DuckDB 2.0.0-12346-gcab8beba775 |
+| duckdb/pcg | - | MIT | [duckdb-pcg.txt](duckdb-pcg.txt) | Bundled with DuckDB 2.0.0-12346-gcab8beba775 |
+| duckdb/pdqsort | - | Zlib | [duckdb-pdqsort.txt](duckdb-pdqsort.txt) | Bundled with DuckDB 2.0.0-12346-gcab8beba775 |
+| duckdb/re2 | - | BSD-3-Clause | [duckdb-re2.txt](duckdb-re2.txt) | Bundled with DuckDB 2.0.0-12346-gcab8beba775 |
+| duckdb/ska_sort | - | BSL-1.0 | [duckdb-ska_sort.txt](duckdb-ska_sort.txt) | Bundled with DuckDB 2.0.0-12346-gcab8beba775 |
+| duckdb/skiplist | - | MIT | [duckdb-skiplist.txt](duckdb-skiplist.txt) | Bundled with DuckDB 2.0.0-12346-gcab8beba775 |
+| duckdb/tdigest | - | Apache-2.0 | [duckdb-tdigest.txt](duckdb-tdigest.txt) | Bundled with DuckDB 2.0.0-12346-gcab8beba775 |
+| duckdb/utf8proc | - | MIT and the Unicode data license | [duckdb-utf8proc.txt](duckdb-utf8proc.txt) | Bundled with DuckDB 2.0.0-12346-gcab8beba775 |
+| duckdb/vergesort | - | MIT | [duckdb-vergesort.txt](duckdb-vergesort.txt) | Bundled with DuckDB 2.0.0-12346-gcab8beba775 |
+| duckdb/yyjson | - | MIT | [duckdb-yyjson.txt](duckdb-yyjson.txt) | Bundled with DuckDB 2.0.0-12346-gcab8beba775 |
+| duckdb/zstd | - | BSD-3-Clause | [duckdb-zstd.txt](duckdb-zstd.txt) | Bundled with DuckDB 2.0.0-12346-gcab8beba775 |

@@ -1,5 +1,5 @@
 /*
-  Copyright (C) 2026  Sutou Kouhei <kou@clear-code.com>
+  Copyright (C) 2026-2027  Sutou Kouhei <kou@clear-code.com>
 
   This library is free software; you can redistribute it and/or
   modify it under the terms of the GNU Lesser General Public
@@ -18,6 +18,7 @@
 
 #include "ducknga/licenses.hpp"
 
+#include "duckdb/function/table_function_input.hpp"
 #include "duckdb/function/table_function.hpp"
 #include "duckdb/main/extension/extension_loader.hpp"
 

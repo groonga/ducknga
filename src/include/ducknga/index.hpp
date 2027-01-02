@@ -25,10 +25,13 @@
 #include "duckdb/common/mutex.hpp"
 #include "duckdb/common/types/column/column_data_collection.hpp"
 #include "duckdb/execution/index/bound_index.hpp"
+#include "duckdb/storage/checkpoint/table_index_writer.hpp"
 
 #include <groonga.hpp>
 
 namespace duckdb {
+
+class DataTable;
 
 //! Which hits Search() returns when the number of hits is limited.
 enum class DuckngaSearchOrder : uint8_t {
@@ -94,7 +97,7 @@ public:
 	bool MergeIndexes(IndexLock &lock, BoundIndex &other_index) override;
 	bool SupportsDeltaIndexes() const override;
 	unique_ptr<BoundIndex> CreateEmptyCopy(IndexConstraintType constraint_type) const override;
-	ErrorData MergeCheckpointDelta(IndexDeltaType type, BoundIndex &delta_index) override;
+	ErrorData MergeDelta(IndexDeltaType type, BoundIndex &delta_index, IndexAppendMode append_mode) override;
 	void Vacuum(IndexLock &lock) override;
 	idx_t GetInMemorySize(IndexLock &lock) const override;
 	void Verify(IndexLock &lock) override;
@@ -103,8 +106,8 @@ public:
 	void VerifyBuffers(IndexLock &lock) override;
 	string GetConstraintViolationMessage(VerifyExistenceType verify_type, idx_t failed_index,
 	                                     DataChunk &input) const override;
-	IndexStorageInfo SerializeToDisk(QueryContext context, const case_insensitive_map_t<Value> &options) override;
-	IndexStorageInfo SerializeToWAL(const case_insensitive_map_t<Value> &options) override;
+	IndexCheckpointResult Checkpoint(PartialBlockManager &partial_block_manager, StorageVersion version) override;
+	IndexStorageInfo SerializeToWAL(StorageVersion storage_version) override;
 
 private:
 	void AddKeysLocked(DataChunk &keys, Vector &row_ids);
@@ -125,7 +128,7 @@ private:
 	bool AddPendingDeleteLocked(row_t row_id, const string_t &value);
 	//! Writes all Groonga's changes back to the storage.
 	void FlushLocked();
-	IndexStorageInfo CreateStorageInfo(const case_insensitive_map_t<Value> &options);
+	IndexStorageInfo CreateStorageInfo();
 	void SetModule(grn_info_type type, const char *label, const string &module);
 
 	DuckngaTextOptions options;

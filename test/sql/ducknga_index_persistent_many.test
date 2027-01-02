@@ -20,7 +20,7 @@
 
 require ducknga
 
-load __TEST_DIR__/ducknga_index_persistent_many.duckdb
+load {TEST_DIR}/ducknga_index_persistent_many.duckdb
 
 # CREATE INDEX is written to the WAL with the index data.
 statement ok

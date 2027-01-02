@@ -20,7 +20,7 @@
 
 require ducknga
 
-load __TEST_DIR__/ducknga_index_persistent.duckdb
+load {TEST_DIR}/ducknga_index_persistent.duckdb
 
 statement ok
 CREATE TABLE logs (id INTEGER, content VARCHAR);

@@ -50,7 +50,7 @@ unique_ptr<FunctionData> DuckngaMatchBind(BindScalarFunctionInput &input) {
 }
 
 unique_ptr<FunctionLocalState> DuckngaQueryInitLocalState(ExpressionState &state, const BoundFunctionExpression &expr,
-                                                          FunctionData *bind_data) {
+                                                          optional_ptr<const FunctionData> bind_data) {
 	auto &info = bind_data->Cast<DuckngaQueryBindData>();
 	if (info.query_is_null) {
 		return nullptr;

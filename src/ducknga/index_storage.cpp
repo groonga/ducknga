@@ -246,9 +246,9 @@ void DuckngaIndexStorage::Load(const IndexStorageInfo &info) {
 	}
 }
 
-void DuckngaIndexStorage::SerializeBlocks(QueryContext context) {
+void DuckngaIndexStorage::SerializeBlocks() {
 	lock_guard<mutex> guard(lock);
-	wal_pins.clear();
+	auto &context = buffer_manager.GetDatabase().GetContext();
 	for (auto &block : blocks) {
 		if (!block.dirty) {
 			continue;
@@ -266,15 +266,18 @@ void DuckngaIndexStorage::SerializeBlocks(QueryContext context) {
 
 vector<IndexBufferInfo> DuckngaIndexStorage::InitSerializationToWAL() {
 	lock_guard<mutex> guard(lock);
-	wal_pins.clear();
 	vector<IndexBufferInfo> buffers;
 	for (auto &block : blocks) {
 		if (block.used == 0) {
 			continue;
 		}
-		auto handle = PinBlock(block);
-		buffers.emplace_back(handle.GetDataMutable(), block_manager.GetBlockSize());
-		wal_pins.push_back(std::move(handle));
+		// This registers the block if it isn't registered yet.
+		PinBlock(block);
+		auto n_chunks = std::bitset<CHUNKS_PER_BLOCK>(block.used).count();
+		// The buffer keeps the block pinned while DuckDB writes it.
+		auto buffer =
+		    make_shared_ptr<FixedSizeBuffer>(block_manager, n_chunks, block_manager.GetBlockSize(), block.handle);
+		buffers.emplace_back(std::move(buffer), block_manager.GetBlockSize());
 	}
 	return buffers;
 }
@@ -320,7 +323,6 @@ void DuckngaIndexStorage::DisownBlocks() {
 
 void DuckngaIndexStorage::Reset() {
 	lock_guard<mutex> guard(lock);
-	wal_pins.clear();
 	for (auto &block : blocks) {
 		// This is also called on shutdown. So this must not throw like
 		// the destructor of FixedSizeBuffer.
@@ -335,7 +337,6 @@ void DuckngaIndexStorage::Reset() {
 }
 
 void DuckngaIndexStorage::ClearBlocks() {
-	wal_pins.clear();
 	blocks.clear();
 	blocks_with_free_space.clear();
 	files.clear();

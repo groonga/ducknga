@@ -20,7 +20,7 @@
 
 require ducknga
 
-load __TEST_DIR__/ducknga_index_persistent_empty.duckdb
+load {TEST_DIR}/ducknga_index_persistent_empty.duckdb
 
 # An index on an empty table.
 statement ok

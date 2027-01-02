@@ -1,6 +1,6 @@
 #!/usr/bin/env ruby
 #
-# Copyright (C) 2026  Sutou Kouhei <kou@clear-code.com>
+# Copyright (C) 2026-2027  Sutou Kouhei <kou@clear-code.com>
 #
 # This library is free software; you can redistribute it and/or
 # modify it under the terms of the GNU Lesser General Public
@@ -51,7 +51,6 @@ DUCKDB_THIRD_PARTIES = [
   ["jaro_winkler", "MIT", ["LICENSE"]],
   ["jemalloc", "BSD-2-Clause", ["LICENSE"]],
   ["mbedtls", "Apache-2.0 OR GPL-2.0-or-later", ["LICENSE"]],
-  ["miniz", "MIT", ["LICENSE"]],
   ["pcg", "MIT", ["LICENSE"]],
   ["pdqsort", "Zlib", ["LICENSE"]],
   ["re2", "BSD-3-Clause", ["LICENSE"]],

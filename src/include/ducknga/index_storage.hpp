@@ -23,6 +23,7 @@
 #include "duckdb/common/map.hpp"
 #include "duckdb/common/mutex.hpp"
 #include "duckdb/common/set.hpp"
+#include "duckdb/execution/index/fixed_size_buffer.hpp"
 #include "duckdb/storage/buffer/buffer_handle.hpp"
 #include "duckdb/storage/index_storage_info.hpp"
 
@@ -64,7 +65,7 @@ public:
 	//! Restores files from storage information.
 	void Load(const IndexStorageInfo &info);
 	//! Writes all dirty blocks.
-	void SerializeBlocks(QueryContext context);
+	void SerializeBlocks();
 	//! Returns all blocks for the WAL. They are pinned until the next
 	//! serialization.
 	vector<IndexBufferInfo> InitSerializationToWAL();
@@ -150,8 +151,6 @@ private:
 	//! The index is the block's buffer ID in FixedSizeAllocatorInfo.
 	vector<Block> blocks;
 	set<idx_t> blocks_with_free_space;
-	//! Blocks that are referred by the last WAL serialization.
-	vector<BufferHandle> wal_pins;
 	map<string, unique_ptr<File>> files;
 	//! Removed files that are still opened.
 	vector<unique_ptr<File>> removed_files;

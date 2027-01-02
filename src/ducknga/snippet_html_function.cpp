@@ -20,6 +20,7 @@
 
 #include "ducknga/groonga_query_context.hpp"
 
+#include "duckdb/common/exception/binder_exception.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/common/vector/vector_iterator.hpp"
 #include "duckdb/common/vector/vector_writer.hpp"
@@ -157,8 +158,9 @@ unique_ptr<FunctionData> DuckngaSnippetHTMLBind(BindScalarFunctionInput &input) 
 	return make_uniq<DuckngaSnippetHTMLBindData>(*query_data, width, max_n_results);
 }
 
-unique_ptr<FunctionLocalState>
-DuckngaSnippetHTMLInitLocalState(ExpressionState &state, const BoundFunctionExpression &expr, FunctionData *bind_data) {
+unique_ptr<FunctionLocalState> DuckngaSnippetHTMLInitLocalState(ExpressionState &state,
+                                                                const BoundFunctionExpression &expr,
+                                                                optional_ptr<const FunctionData> bind_data) {
 	auto &info = bind_data->Cast<DuckngaSnippetHTMLBindData>();
 	if (info.query_is_null) {
 		return nullptr;
